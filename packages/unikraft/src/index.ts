@@ -7,7 +7,7 @@ import type {
   RunCommandOptions,
   VolumeMount,
 } from '@computesdk/provider'
-import { DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
+import { DEFAULT_BOOT_TIMEOUT_S, DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
 import type { MetroClient, Sandbox, SandboxSpec } from '@unikraft/cloud'
 
 export interface UnikraftConfig {
@@ -24,6 +24,13 @@ export interface UnikraftConfig {
    * reads `UKC_SANDBOX_IMAGE`, then uses the default image of `@unikraft/cloud`.
    */
   image?: string
+  /**
+   * Snapshot for a sandbox whose create call names no source: an instance
+   * template or a checkpoint, by UUID or by name. A sandbox from a snapshot
+   * resumes the memory of a running sandbox, so it does not boot. If absent,
+   * and `image` is absent too, the provider reads `UKC_SANDBOX_SNAPSHOT`.
+   */
+  snapshot?: string
   /** Sandbox plugin ROM. If absent, the provider reads `UKC_SANDBOX_ROM`, then uses the default ROM. */
   rom?: string
   /** Memory for each sandbox, in MiB, if the create call names none. */
@@ -46,6 +53,7 @@ const BASE_ENV: Record<string, string> = { HOME: '/root' }
 interface SandboxState {
   config: UnikraftConfig
   env: Record<string, string>
+  unprobed: boolean
 }
 
 const sandboxState = new WeakMap<Sandbox, SandboxState>()
@@ -77,13 +85,43 @@ function getClient(config: UnikraftConfig): MetroClient {
   return client
 }
 
-function remember(sandbox: Sandbox, config: UnikraftConfig, envs?: Record<string, string>): Sandbox {
-  sandboxState.set(sandbox, { config, env: { ...BASE_ENV, ...envs } })
+function remember(
+  sandbox: Sandbox,
+  config: UnikraftConfig,
+  envs?: Record<string, string>,
+  unprobed = false,
+): Sandbox {
+  sandboxState.set(sandbox, { config, env: { ...BASE_ENV, ...envs }, unprobed })
   return sandbox
 }
 
 function isNotFound(err: unknown): boolean {
   return err instanceof UnikraftCloudError && err.status === 404
+}
+
+// The statuses that `sandbox.ready()` probes again for.
+const NOT_READY_STATUSES = new Set([404, 502, 503, 504])
+
+function isNotReady(err: unknown): boolean {
+  if (!(err instanceof UnikraftCloudError)) return false
+  return err.kind === 'network' || (err.status !== undefined && NOT_READY_STATUSES.has(err.status))
+}
+
+// A sandbox from a snapshot skips the readiness probe, because the platform
+// holds each plugin request until the plugin in the sandbox listens.
+async function whenReady<T>(sandbox: Sandbox, call: () => Promise<T>): Promise<T> {
+  const state = sandboxState.get(sandbox)
+  if (!state?.unprobed) return call()
+  try {
+    const result = await call()
+    state.unprobed = false
+    return result
+  } catch (err) {
+    if (!isNotReady(err)) throw err
+    await sandbox.ready()
+    state.unprobed = false
+    return call()
+  }
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -105,23 +143,98 @@ function toVolume(mount: VolumeMount): PlatformVolume {
   }
 }
 
-function toSpec(config: UnikraftConfig, options: CreateInstanceOptions = {}): SandboxSpec {
-  const common = {
+function toRef(id: string): { uuid: string } | { name: string } {
+  return UUID.test(id) ? { uuid: id } : { name: id }
+}
+
+type SnapshotKind = 'template' | 'checkpoint'
+
+type Source =
+  | { snapshot: string; kind?: SnapshotKind }
+  | { image: SandboxSpec }
+
+// The platform takes an instance template and a checkpoint in separate fields,
+// and a snapshot ID does not say which of the two it names.
+const snapshotKinds = new WeakMap<MetroClient, Map<string, SnapshotKind>>()
+
+function kindsOf(client: MetroClient): Map<string, SnapshotKind> {
+  let kinds = snapshotKinds.get(client)
+  if (!kinds) {
+    kinds = new Map()
+    snapshotKinds.set(client, kinds)
+  }
+  return kinds
+}
+
+function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): Source {
+  if (options.snapshotId) return { snapshot: options.snapshotId }
+  if (options.templateId) return { snapshot: options.templateId, kind: 'template' }
+  if (!options.image) {
+    const snapshot = config.snapshot ?? (config.image ? undefined : env('UKC_SANDBOX_SNAPSHOT'))
+    if (snapshot) return { snapshot }
+  }
+  return { image: toSpec(config, options) }
+}
+
+// The platform refuses a create from a snapshot that names the image, the size,
+// or the plugin again.
+function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
+  return {
     ...(options.envs ? { env: options.envs } : {}),
     ...(options.name ? { name: options.name } : {}),
   }
-  const snapshot = options.snapshotId
-  if (snapshot) {
-    // The platform refuses a create from a template that names the image, the
-    // size, or the plugin again.
-    return { ...common, template: UUID.test(snapshot) ? { uuid: snapshot } : { name: snapshot } }
+}
+
+async function createFromSnapshot(
+  client: MetroClient,
+  source: { snapshot: string; kind?: SnapshotKind },
+  options: CreateInstanceOptions = {},
+): Promise<Sandbox> {
+  const kinds = kindsOf(client)
+  const known = source.kind ?? kinds.get(source.snapshot)
+  const ref = toRef(source.snapshot)
+  const create = (kind: SnapshotKind) =>
+    client.sandboxes.create(
+      { ...commonSpec(options), [kind]: ref },
+      {
+        ...(options.signal ? { signal: options.signal } : {}),
+        // With `ready: false`, the SDK waits for the instance to run only if
+        // the call sets this. The wait makes a snapshot that the platform
+        // cannot restore fail here and not on the first command.
+        bootTimeoutSeconds: DEFAULT_BOOT_TIMEOUT_S,
+        ready: false,
+      },
+    )
+  if (known) return create(known)
+  try {
+    const sandbox = await create('template')
+    kinds.set(source.snapshot, 'template')
+    return sandbox
+  } catch (err) {
+    if (options.signal?.aborted || !(await isCheckpoint(client, source.snapshot))) throw err
+    kinds.set(source.snapshot, 'checkpoint')
+    return create('checkpoint')
   }
-  const image = options.image ?? options.templateId ?? config.image
+}
+
+async function isCheckpoint(client: MetroClient, id: string): Promise<boolean> {
+  try {
+    const res = await client.api.platform.instances.getCheckpointInstances(
+      UUID.test(id) ? { uuid: [id] } : { name: [id] },
+    )
+    return res.data?.instances?.[0]?.state === 'checkpoint'
+  } catch {
+    return false
+  }
+}
+
+function toSpec(config: UnikraftConfig, options: CreateInstanceOptions = {}): SandboxSpec {
+  const image = options.image ?? config.image
   const rom = config.rom ?? env('UKC_SANDBOX_ROM')
   const memory = options.memory_mb ?? options.memoryMb ?? config.memoryMb
   const vcpus = options.vcpus ?? config.vcpus
   return {
-    ...common,
+    ...commonSpec(options),
     ...(image ? { image } : {}),
     ...(rom ? { rom } : {}),
     ...(typeof memory === 'number' ? { memory_mb: memory } : {}),
@@ -159,16 +272,18 @@ async function runCommand(
   }
 
   if (options.background) {
-    await sandbox.start(command, commandOptions)
+    await whenReady(sandbox, () => sandbox.start(command, commandOptions))
     return { stdout: '', stderr: '', exitCode: 0, durationMs: Date.now() - startTime }
   }
 
   const timeout = options.timeout ?? state?.config.timeout
-  const result = await sandbox.exec(command, {
-    ...commandOptions,
-    ...(timeout === undefined ? {} : { timeoutSeconds: timeout / 1000 }),
-    keep: true,
-  })
+  const result = await whenReady(sandbox, () =>
+    sandbox.exec(command, {
+      ...commandOptions,
+      ...(timeout === undefined ? {} : { timeoutSeconds: timeout / 1000 }),
+      keep: true,
+    }),
+  )
   const handle = sandbox.command(result.uuid)
   if (result.exitcode === null) {
     // The plugin keeps a command running after a wait times out, so stop it.
@@ -203,8 +318,14 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
   methods: {
     instances: {
       create: async (config: UnikraftConfig, options?: CreateInstanceOptions) => {
-        const sandbox = await getClient(config).sandboxes.create(
-          toSpec(config, options),
+        const client = getClient(config)
+        const source = toSource(config, options)
+        if ('snapshot' in source) {
+          const sandbox = await createFromSnapshot(client, source, options)
+          return { instance: remember(sandbox, config, options?.envs, true), instanceId: sandbox.uuid }
+        }
+        const sandbox = await client.sandboxes.create(
+          source.image,
           options?.signal ? { signal: options.signal } : {},
         )
         return { instance: remember(sandbox, config, options?.envs), instanceId: sandbox.uuid }
@@ -274,15 +395,15 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
 
       filesystem: {
         readFile: async (sandbox: Sandbox, path: string): Promise<string> => {
-          return new TextDecoder().decode(await sandbox.readFile(path))
+          return new TextDecoder().decode(await whenReady(sandbox, () => sandbox.readFile(path)))
         },
 
         writeFile: async (sandbox: Sandbox, path: string, content: string): Promise<void> => {
-          await sandbox.writeFile(path, content)
+          await whenReady(sandbox, () => sandbox.writeFile(path, content))
         },
 
         mkdir: async (sandbox: Sandbox, path: string): Promise<void> => {
-          await sandbox.mkdir(path)
+          await whenReady(sandbox, () => sandbox.mkdir(path))
         },
 
         readdir: async (sandbox: Sandbox, path: string, run: FsRunCommand): Promise<FileEntry[]> => {
