@@ -102,6 +102,8 @@ const sandbox = await sdk.instances.create({
 const clone = await sdk.instances.create({ snapshotId: 'my-template' });
 ```
 
+Without a `name`, the provider names the sandbox `sandbox-<random>-<count>`, so creates that start at the same time do not get the same name.
+
 `snapshotId` names an instance template or a checkpoint, by UUID or by name. `templateId` names an instance template. A sandbox from a snapshot takes the image, the size, and the plugin of the snapshot, so do not pass `image`, `memoryMb`, or `vcpus` with it.
 
 With a snapshot, the provider sends the `envs` of the create call only with each command, because the platform refuses them in such a create. If you get the sandbox again through `getById` or `list`, its commands do not get these `envs`. They get the `envs` of the sandbox that the snapshot was made from.

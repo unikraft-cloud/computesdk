@@ -7,6 +7,7 @@ import type {
   RunCommandOptions,
   VolumeMount,
 } from '@computesdk/provider'
+import { randomBytes } from 'node:crypto'
 import { DEFAULT_BOOT_TIMEOUT_S, DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
 import type { MetroClient, Sandbox, SandboxSpec } from '@unikraft/cloud'
 
@@ -188,9 +189,18 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
 // a snapshot.
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
-    ...(options.name ? { name: options.name } : {}),
+    name: options.name || uniqueName(),
     ...(options.service_group ? { service_group: options.service_group } : {}),
   }
+}
+
+// The platform adds a random suffix to the name of an instance that the create
+// does not name. Creates that arrive at the same time can get the same suffix,
+// and then all but one fail with "An instance with the name ... already exists".
+const namePrefix = `sandbox-${randomBytes(4).toString('hex')}-`
+let nameCount = 0
+function uniqueName(): string {
+  return namePrefix + (nameCount++).toString(36)
 }
 
 async function createFromSnapshot(
