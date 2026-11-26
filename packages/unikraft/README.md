@@ -60,6 +60,8 @@ const sandbox = await sdk.instances.create({ image: 'my-org/sandbox-base:latest'
 | `UKC_SANDBOX_IMAGE` | Image for a sandbox whose create call names none. |
 | `UKC_SANDBOX_SNAPSHOT` | Instance template or checkpoint, by UUID or by name, for a sandbox whose create call names no source. The provider uses it only when the config sets neither `snapshot` nor `image`, and it comes before `UKC_SANDBOX_IMAGE`. |
 | `UKC_SANDBOX_ROM` | Sandbox plugin ROM, for example `plugins/sandbox:1.2.0`. The default is `plugins/sandbox:latest`, the default of the Unikraft Cloud SDK. |
+| `UKC_HTTP2_DIRECT` | Send the API requests over one HTTP/2 session to the API host. Off by default; `1` turns it on. A host that answers only HTTP/1.1 gets the requests as before. With `UKC_TOKEN` also in the environment, the provider makes its client, and the client opens the session, when the module loads. |
+| `UKC_HTTP2_WORKER` | Run that HTTP/2 session in a worker thread, so that the main thread only posts each request. Off by default; `1` turns it on, and `UKC_HTTP2_DIRECT` with it. |
 
 ### Configuration options
 
@@ -101,6 +103,8 @@ const sandbox = await sdk.instances.create({
 // Resume a snapshot instead of booting an image.
 const clone = await sdk.instances.create({ snapshotId: 'my-template' });
 ```
+
+Without a `name`, the provider names the sandbox `sandbox-<random>-<count>`, so creates that start at the same time do not get the same name.
 
 `snapshotId` names an instance template or a checkpoint, by UUID or by name. `templateId` names an instance template. A sandbox from a snapshot takes the image, the size, and the plugin of the snapshot, so do not pass `image`, `memoryMb`, or `vcpus` with it.
 

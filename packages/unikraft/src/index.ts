@@ -16,6 +16,7 @@ import type {
   RunCommandOptions,
   VolumeMount,
 } from '@computesdk/provider'
+import { randomBytes } from 'node:crypto'
 import { DEFAULT_BOOT_TIMEOUT_S, DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
 import type { MetroClient, Sandbox, SandboxSpec } from '@unikraft/cloud'
 
@@ -48,6 +49,18 @@ export interface UnikraftConfig {
   vcpus?: number
   /** Default `runCommand` timeout, in milliseconds. Without it a command runs until it exits. */
   timeout?: number
+  /**
+   * Send the API requests over one HTTP/2 session of the SDK to the API host.
+   * Off by default; `UKC_HTTP2_DIRECT=1` turns it on when the config does not
+   * set it. A host that answers only HTTP/1.1 gets the requests as before.
+   */
+  http2Direct?: boolean
+  /**
+   * Run that HTTP/2 session in a worker thread of the SDK, so that the main
+   * thread only posts each request. It turns `http2Direct` on. Off by
+   * default; `UKC_HTTP2_WORKER=1` turns it on when the config does not set it.
+   */
+  http2Worker?: boolean
 }
 
 // `timeout(1)` exits with 124 when it stops a command, so callers that check
@@ -80,6 +93,18 @@ function env(name: string): string | undefined {
   return value === undefined || value === '' ? undefined : value
 }
 
+function flag(name: string): boolean | undefined {
+  const value = env(name)
+  if (value === undefined) return undefined
+  return !['0', 'false', 'no', 'off'].includes(value.toLowerCase())
+}
+
+// A burst of sandbox creates from one process opens one TLS connection per
+// request on HTTP/1.1, and Node runs every handshake on its one thread. On
+// the HTTP/2 session of the SDK the same burst shares one connection. The
+// session stays off here, because it gains nothing on a host that answers
+// only HTTP/1.1; a caller on an HTTP/2 host turns it on.
+
 function getClient(config: UnikraftConfig): MetroClient {
   const token = config.token ?? env('UKC_TOKEN')
   if (!token) {
@@ -91,12 +116,14 @@ function getClient(config: UnikraftConfig): MetroClient {
     )
   }
   const metro = config.metro ?? env('UKC_METRO') ?? DEFAULT_METRO
-  const key = JSON.stringify([token, metro])
+  const http2Direct = config.http2Direct ?? flag('UKC_HTTP2_DIRECT') ?? false
+  const http2Worker = config.http2Worker ?? flag('UKC_HTTP2_WORKER') ?? false
+  const key = JSON.stringify([token, metro, http2Direct, http2Worker])
   let client = clients.get(key)
   if (!client) {
     // A URL as the metro pins the client to that deployment, and `metro()`
     // then returns that deployment for any code it gets.
-    client = new UnikraftCloud({ token, metro }).metro(metro)
+    client = new UnikraftCloud({ token, metro, http2Direct, http2Worker }).metro(metro)
     clients.set(key, client)
   }
   return client
@@ -212,8 +239,19 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
     ...(options.envs ? { env: options.envs } : {}),
-    ...(options.name ? { name: options.name } : {}),
+    name: options.name || uniqueName(),
   }
+}
+
+// Without a name in the create, the platform names the instance after its
+// image or template and adds a random suffix. Creates that arrive at the same
+// time can get the same suffix, and then all but one fail with "An instance
+// with the name ... already exists". So the provider names each sandbox
+// itself: a random part for each process, then a counter.
+const namePrefix = `sandbox-${randomBytes(4).toString('hex')}-`
+let nameCount = 0
+function uniqueName(): string {
+  return namePrefix + (nameCount++).toString(36)
 }
 
 async function createFromSnapshot(
@@ -473,5 +511,21 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
     },
   },
 })
+
+// The first `unikraft()` call is the earliest point where the provider gets a
+// config, and a caller can make that call a moment before its first create.
+// The SDK opens its HTTP/2 session when the client is made. So a process that
+// turns the session on in the environment, with the token there too, gets the
+// shared client when this module loads, and the session is up before the
+// first create. A later call with the same options gets that client. The
+// import must never fail for this: the first create makes the client again
+// and reports the error.
+if ((flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER')) && env('UKC_TOKEN')) {
+  try {
+    getClient({})
+  } catch {
+    // Left to the first create.
+  }
+}
 
 export default unikraft
