@@ -50,36 +50,17 @@ export interface UnikraftConfig {
   /** Default `runCommand` timeout, in milliseconds. Without it a command runs until it exits. */
   timeout?: number
   /**
-   * Offer HTTP/2 to the API host. Off by default; `UKC_HTTP2=1` turns it on
-   * when the config does not set it.
+   * Send the API requests over one HTTP/2 session of the SDK to the API host.
+   * Off by default; `UKC_HTTP2_DIRECT=1` turns it on when the config does not
+   * set it. A host that answers only HTTP/1.1 gets the requests as before.
    */
-  http2?: boolean
+  http2Direct?: boolean
   /**
-   * The most connections the SDK opens to the API host at once. No cap by
-   * default; `UKC_MAX_CONNECTIONS` sets one when the config does not. Set it
-   * only for a host that answers HTTP/2.
-   */
-  maxConnections?: number
-  /**
-   * Run the HTTP/2 session to the API host in a worker thread of the SDK, so
-   * that the main thread only posts each request. Off by default;
-   * `UKC_HTTP2_WORKER=1` turns it on when the config does not set it. Set it
-   * only for a host that answers HTTP/2.
+   * Run that HTTP/2 session in a worker thread of the SDK, so that the main
+   * thread only posts each request. It turns `http2Direct` on. Off by
+   * default; `UKC_HTTP2_WORKER=1` turns it on when the config does not set it.
    */
   http2Worker?: boolean
-  /**
-   * Open the connection to the API host when the provider makes its client,
-   * not at the first request. Off by default; `UKC_PRECONNECT=1` turns it on
-   * when the config does not set it. With `UKC_PRECONNECT` and `UKC_TOKEN` in
-   * the environment, the provider makes the client when this module loads.
-   */
-  preconnect?: boolean
-  /**
-   * The most sandbox creates that the SDK starts in each millisecond; the
-   * other creates of a burst wait for the next one. No limit by default;
-   * `UKC_MAX_CREATES_PER_MS` sets one when the config does not.
-   */
-  maxCreatesPerMs?: number
 }
 
 // `timeout(1)` exits with 124 when it stops a command, so callers that check
@@ -118,20 +99,11 @@ function flag(name: string): boolean | undefined {
   return !['0', 'false', 'no', 'off'].includes(value.toLowerCase())
 }
 
-function count(name: string): number | undefined {
-  const value = env(name)
-  if (value === undefined) return undefined
-  const n = Number(value)
-  return Number.isInteger(n) && n >= 0 ? n : undefined
-}
-
 // A burst of sandbox creates from one process opens one TLS connection per
-// request on HTTP/1.1, and Node runs every handshake on its one thread. With
-// HTTP/2 the same burst shares a few connections. Both stay off here, because
-// a host that answers only HTTP/1.1 runs at most `maxConnections` requests at
-// once under a cap; a caller on an HTTP/2 host turns them on. The worker
-// thread, the early connection and the create pace stay off for the same
-// reason: they are for a burst on an HTTP/2 host.
+// request on HTTP/1.1, and Node runs every handshake on its one thread. On
+// the HTTP/2 session of the SDK the same burst shares one connection. The
+// session stays off here, because it gains nothing on a host that answers
+// only HTTP/1.1; a caller on an HTTP/2 host turns it on.
 
 function getClient(config: UnikraftConfig): MetroClient {
   const token = config.token ?? env('UKC_TOKEN')
@@ -144,25 +116,14 @@ function getClient(config: UnikraftConfig): MetroClient {
     )
   }
   const metro = config.metro ?? env('UKC_METRO') ?? DEFAULT_METRO
-  const http2 = config.http2 ?? flag('UKC_HTTP2') ?? false
-  const maxConnections = config.maxConnections ?? count('UKC_MAX_CONNECTIONS') ?? 0
+  const http2Direct = config.http2Direct ?? flag('UKC_HTTP2_DIRECT') ?? false
   const http2Worker = config.http2Worker ?? flag('UKC_HTTP2_WORKER') ?? false
-  const preconnect = config.preconnect ?? flag('UKC_PRECONNECT') ?? false
-  const maxCreatesPerMs = config.maxCreatesPerMs ?? count('UKC_MAX_CREATES_PER_MS') ?? 0
-  const key = JSON.stringify([token, metro, http2, maxConnections, http2Worker, preconnect, maxCreatesPerMs])
+  const key = JSON.stringify([token, metro, http2Direct, http2Worker])
   let client = clients.get(key)
   if (!client) {
     // A URL as the metro pins the client to that deployment, and `metro()`
     // then returns that deployment for any code it gets.
-    client = new UnikraftCloud({
-      token,
-      metro,
-      http2,
-      maxConnections: maxConnections > 0 ? maxConnections : undefined,
-      http2Worker,
-      preconnect,
-      maxCreatesPerMs: maxCreatesPerMs > 0 ? maxCreatesPerMs : undefined,
-    }).metro(metro)
+    client = new UnikraftCloud({ token, metro, http2Direct, http2Worker }).metro(metro)
     clients.set(key, client)
   }
   return client
@@ -553,12 +514,13 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
 
 // The first `unikraft()` call is the earliest point where the provider gets a
 // config, and a caller can make that call a moment before its first create.
-// A process that sets `UKC_PRECONNECT` wants the connection up before then.
-// So with the token in the environment too, the module makes the shared
-// client when it loads, and a later call with the same options gets that
-// client. The import must never fail for this: the first create makes the
-// client again and reports the error.
-if (flag('UKC_PRECONNECT') && env('UKC_TOKEN')) {
+// The SDK opens its HTTP/2 session when the client is made. So a process that
+// turns the session on in the environment, with the token there too, gets the
+// shared client when this module loads, and the session is up before the
+// first create. A later call with the same options gets that client. The
+// import must never fail for this: the first create makes the client again
+// and reports the error.
+if ((flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER')) && env('UKC_TOKEN')) {
   try {
     getClient({})
   } catch {
