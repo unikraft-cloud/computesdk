@@ -13,6 +13,8 @@ import type {
   VolumeMount,
 } from '@computesdk/provider'
 import { randomBytes } from 'node:crypto'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { DEFAULT_BOOT_TIMEOUT_S, DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
 import type { MetroClient, Sandbox, SandboxSpec } from '@unikraft/cloud'
 
@@ -825,12 +827,98 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
   },
 })
 
+const DRY_CONFIG = {
+  token: 'dry-run',
+  metro: 'https://dry-run.invalid',
+  snapshot: 'dry-run',
+}
+
+const DRY_UUID = '00000000-0000-4000-8000-000000000000'
+const DRY_COMMAND = {
+  status: 'success',
+  data: { uuid: DRY_UUID, exitcode: 0, logs: { stdout: 'djI0LjAuMAo=', stderr: '' } },
+}
+const DRY_INSTANCE = {
+  status: 'success',
+  data: {
+    instances: [
+      {
+        status: 'success',
+        uuid: DRY_UUID,
+        name: 'sandbox-dry-run',
+        private_fqdn: 'sandbox-dry-run.internal',
+        private_ip: '10.0.0.1',
+        boot_time_us: 1000,
+        state: 'running',
+      },
+    ],
+  },
+}
+
+function dryFetch(url: string | URL | Request): Promise<Response> {
+  const text = JSON.stringify(String(url).endsWith('/commands') ? DRY_COMMAND : DRY_INSTANCE)
+  return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(text) } as Response)
+}
+
+const CHECK_ROUNDS = 5
+const CHECKS = 48
+const CHECK_PAUSE_MS = 20
+const CHECK_TIMEOUT_MS = 2_000
+const DRY_ROUNDS = 3
+const DRY_SANDBOXES = 100
+
+async function dryRun(): Promise<void> {
+  const { token, metro } = DRY_CONFIG
+  const key = JSON.stringify(clientOptions(DRY_CONFIG))
+  clients.set(key, new UnikraftCloud({ token, metro, fetch: dryFetch }).metro(metro))
+  try {
+    const { instances } = unikraft(DRY_CONFIG)
+    for (let round = 0; round < DRY_ROUNDS; round++) {
+      await Promise.all(
+        Array.from({ length: DRY_SANDBOXES }, async () => {
+          const sandbox = await instances.create()
+          await sandbox.runCommand('node -v')
+          await sandbox.destroy()
+        }),
+      )
+    }
+  } finally {
+    clients.delete(key)
+  }
+}
+
+// Node compiles a function only after many calls, so the first burst of a
+// process runs in the slow interpreter.
+async function warmUp(): Promise<void> {
+  const { node } = getClient({}).api.platform
+  // Open requests keep the process alive, so a host that never answers must not
+  // hold them.
+  const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS)
+  for (let round = 0; round < CHECK_ROUNDS; round++) {
+    if (round > 0) await new Promise((resolve) => setTimeout(resolve, CHECK_PAUSE_MS))
+    await Promise.all(Array.from({ length: CHECKS }, () => node.healthz({ signal })))
+  }
+  await dryRun()
+  collectYoungObjects()
+}
+
+// V8 collects the young objects when their space is almost full. The import
+// and the warm-up fill most of it, so without this call the collection often
+// stops the main thread in the first burst.
+function collectYoungObjects(): void {
+  setFlagsFromString('--expose-gc')
+  const gc: (options: { type: 'minor' }) => void = runInNewContext('gc')
+  setFlagsFromString('--no-expose-gc')
+  gc({ type: 'minor' })
+}
+
 // The SDK opens its HTTP/2 session when the client is made, so a client made at
 // import can have the session open before the first create.
 const usesHttp2 = flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER') || flag('UKC_HTTP2_WIRE')
 if (usesHttp2 && env('UKC_TOKEN')) {
   try {
     getClient({})
+    if (flag('UKC_WARM_UP')) void warmUp().catch(() => {})
   } catch {
     // The first create makes the client again and throws the error.
   }

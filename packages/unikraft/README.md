@@ -65,6 +65,7 @@ const sandbox = await sdk.instances.create({ image: 'my-org/sandbox-base:latest'
 | `UKC_HTTP2_WIRE` | Speak HTTP/2 with the client of the Unikraft Cloud SDK in place of `node:http2`. It uses less CPU time for each request. Off by default; `1` turns it on, and `UKC_HTTP2_DIRECT` with it. |
 | `UKC_HTTP2_SESSIONS` | How many HTTP/2 sessions share the requests. The default is 1. |
 | `UKC_CREATES_PER_MS` | How many creates start in each millisecond over HTTP/2. `0` removes the limit. The default is 4. |
+| `UKC_WARM_UP` | Prepare the process for its first burst of sandboxes when the module loads: send some health checks to the API host, then run the code of a create and a command with fixed answers. It makes no sandbox. Off by default; `1` turns it on. It needs `UKC_TOKEN` and one of the variables that turn HTTP/2 on. |
 
 The config options `http2Direct`, `http2Worker`, `http2Wire`, `http2Sessions`, and `createsPerMs` set the same values. An option in the config comes before its environment variable.
 
