@@ -98,11 +98,14 @@ const sandbox = await sdk.instances.create({
   vcpus: 2,
   envs: { NODE_ENV: 'production' },
   name: 'build-42',
+  timeout: 30 * 60_000, // The platform deletes the sandbox after 30 minutes.
 });
 
 // Resume a snapshot instead of booting an image.
 const clone = await sdk.instances.create({ snapshotId: 'my-template' });
 ```
+
+Without a `timeout`, a sandbox runs until you destroy it.
 
 Without a `name`, the provider names the sandbox `sandbox-<random>-<count>`, so creates that start at the same time do not get the same name.
 
@@ -137,6 +140,10 @@ UKC_TOKEN=... UKC_METRO=fra \
 
 Pass `--kind checkpoint` to save a checkpoint instead. The snapshot has no autokill, so delete it when you no longer need it. Then set `UKC_SANDBOX_SNAPSHOT` to the UUID, or pass it as `snapshot` or `snapshotId`.
 
+### Pause and resume
+
+`sandbox.pause()` suspends a sandbox with its memory and its processes, and `sandbox.resume()` starts it again from that point. A paused sandbox stays until you destroy it or its `timeout` ends.
+
 ### Volumes
 
 A volume keeps its files after the sandbox is gone. Create it once, then mount it in a sandbox from an image:
@@ -159,6 +166,7 @@ The platform stops a sandbox at once when it deletes it. So `sandbox.destroy()` 
 - Command execution with `cwd`, `env`, `timeout`, and `background`
 - Filesystem access: `readFile`, `writeFile`, and `mkdir` use the file API of the sandbox plugin; `readdir`, `exists`, and `remove` run shell commands
 - Snapshots of a running sandbox through `snapshot.create`, `snapshot.list`, and `snapshot.delete`
+- `pause` and `resume`, which keep the memory and the processes
 - Volumes through `volume.create`, `volume.get`, `volume.list`, `volume.delete`, and the `volumes` option of `instances.create`
 - Instance templates and checkpoints through `snapshotId`, `templateId`, `snapshot`, and `UKC_SANDBOX_SNAPSHOT`
 - `getInstance()` returns the `Sandbox` object of `@unikraft/cloud`, which gives you the full platform API

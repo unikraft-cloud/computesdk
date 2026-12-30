@@ -82,6 +82,7 @@ const BASE_ENV: Record<string, string> = {
 interface SandboxState {
   config: UnikraftConfig
   env?: Record<string, string>
+  lifetimeMs?: number
   unprobed: boolean
 }
 
@@ -125,10 +126,15 @@ function getClient(config: UnikraftConfig): MetroClient {
 function remember(
   sandbox: Sandbox,
   config: UnikraftConfig,
-  envs?: Record<string, string>,
+  options?: CreateInstanceOptions,
   unprobed = false,
 ): Sandbox {
-  sandboxState.set(sandbox, { config, env: envs && { ...BASE_ENV, ...envs }, unprobed })
+  sandboxState.set(sandbox, {
+    config,
+    env: options && { ...BASE_ENV, ...options.envs },
+    lifetimeMs: options?.timeout,
+    unprobed,
+  })
   return sandbox
 }
 
@@ -277,9 +283,17 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
 // a snapshot.
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
+    ...(options.timeout ? { schedules: [deleteAfter(options.timeout)] } : {}),
     name: options.name || uniqueName(),
     ...(options.service_group ? { service_group: options.service_group } : {}),
   }
+}
+
+// The platform has no lifetime field, so a calendar schedule deletes the
+// sandbox. A schedule has a resolution of one second, in UTC.
+function deleteAfter(timeoutMs: number): NonNullable<SandboxSpec['schedules']>[number] {
+  const at = new Date(Math.ceil((Date.now() + timeoutMs) / 1000) * 1000)
+  return { name: 'lifetime', when: at.toISOString().slice(0, 19).replace('T', ' '), action: 'delete' }
 }
 
 // The platform adds a random suffix to the name of an instance that the create
@@ -301,7 +315,9 @@ async function createFromSnapshot(
   const ref = toRef(source.snapshot)
   const create = (kind: SnapshotKind) =>
     client.sandboxes.create(
-      { ...commonSpec(options), [kind]: ref },
+      // Without this list, the sandbox takes the schedules of the snapshot, and
+      // one of them can delete the sandbox at the deadline of its source.
+      { schedules: [], ...commonSpec(options), [kind]: ref },
       {
         ...(options.signal ? { signal: options.signal } : {}),
         // With `ready: false`, the SDK waits for the instance to run only if
@@ -449,6 +465,7 @@ async function runCommand(
   }
 }
 
+const PAUSE_TIMEOUT_S = 60
 const CHECKPOINT_TIMEOUT_S = 60
 
 interface UnikraftSnapshot {
@@ -539,7 +556,7 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
             )
           }
           const sandbox = await createFromSnapshot(client, source, options)
-          return { instance: remember(sandbox, config, options?.envs ?? {}, true), instanceId: sandbox.uuid }
+          return { instance: remember(sandbox, config, options ?? {}, true), instanceId: sandbox.uuid }
         }
         if (source.image.volumes) await waitForFreeVolumes(client, source.image.volumes)
         const sandbox = await client.sandboxes.create(
@@ -547,7 +564,7 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
           options?.signal ? { signal: options.signal } : {},
         )
         if (source.image.volumes) createdWithVolumes.set(sandbox.uuid, sandbox)
-        return { instance: remember(sandbox, config, options?.envs ?? {}), instanceId: sandbox.uuid }
+        return { instance: remember(sandbox, config, options ?? {}), instanceId: sandbox.uuid }
       },
 
       getById: async (config: UnikraftConfig, sandboxId: string) => {
@@ -589,6 +606,24 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
       // https://unikraft.com/docs/sdks/js/sandboxes/commands
       commandLimit: { unbounded: true },
 
+      pauseCapabilities: { memory: true },
+
+      pause: async (sandbox: Sandbox): Promise<void> => {
+        await flushVolumes(sandbox.uuid)
+        // The platform deletes a stopped sandbox after its `autokill` time, and a
+        // time of 0 turns that off.
+        await Promise.all([
+          sandbox.instance.update({ autokill: { time_ms: 0 } }),
+          sandbox.instance.suspend().wait({ state: 'stopped', timeoutSeconds: PAUSE_TIMEOUT_S }),
+        ])
+      },
+
+      resume: async (sandbox: Sandbox): Promise<void> => {
+        await sandbox.instance.start()
+        const state = sandboxState.get(sandbox)
+        if (state) state.unprobed = true
+      },
+
       getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {
         const instance = await sandbox.instance
         return {
@@ -596,7 +631,7 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
           provider: 'unikraft',
           status: mapStatus(instance.state),
           createdAt: new Date(instance.created_at),
-          timeout: sandboxState.get(sandbox)?.config.timeout ?? 0,
+          timeout: sandboxState.get(sandbox)?.lifetimeMs ?? 0,
           metadata: {
             metro: sandbox.metro,
             name: instance.name,

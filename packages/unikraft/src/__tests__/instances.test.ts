@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { UnikraftCloudError } from '@unikraft/cloud'
 import { unikraft } from '../index'
 
 const platform = vi.hoisted(() => ({ client: {} as Record<string, unknown> }))
@@ -61,6 +62,46 @@ describe('unikraft runCommand', () => {
     const result = await (await createWith(sandbox)).runCommand('sleep 9', { timeout: 1000 })
 
     expect(result).toMatchObject({ stdout: 'part', exitCode: 124, timedOut: true })
+  })
+})
+
+describe('unikraft timeout of a create', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const deadline = [{ name: 'lifetime', when: '2026-01-01 00:01:31', action: 'delete' }]
+
+  it.each([
+    ['deletes a sandbox from an image at the deadline', { timeout: 90_500 }, deadline],
+    ['deletes a sandbox from a snapshot at the deadline', { timeout: 90_500, snapshotId: 'ck' }, deadline],
+    ['gives no deadline to a sandbox from an image', {}, undefined],
+    ['drops the deadline that a snapshot has from its source', { snapshotId: 'ck' }, []],
+  ])('%s', async (_, options, schedules) => {
+    vi.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') })
+    const create = vi.fn(async (_spec: { schedules?: unknown }) => fakeSandbox())
+    await provider({ sandboxes: { create } }).instances.create(options)
+
+    expect(create.mock.calls[0][0].schedules).toEqual(schedules)
+  })
+})
+
+describe('unikraft pause and resume', () => {
+  it('keeps a paused sandbox, and waits for the plugin after the resume', async () => {
+    const update = vi.fn(async (_changes: unknown) => {})
+    const ready = vi.fn(async () => {})
+    const sandbox = fakeSandbox({
+      ready,
+      instance: { update, suspend: () => ({ wait: async () => {} }), start: async () => {} },
+    })
+    const instance = await createWith(sandbox)
+    await instance.pause!()
+    await instance.resume!()
+    sandbox.exec.mockRejectedValueOnce(new UnikraftCloudError('No plugin', { kind: 'http', status: 502 }))
+
+    await expect(instance.runCommand('true')).resolves.toMatchObject({ exitCode: 0 })
+    expect(update).toHaveBeenCalledWith({ autokill: { time_ms: 0 } })
+    expect(ready).toHaveBeenCalledTimes(1)
   })
 })
 
