@@ -194,6 +194,18 @@ function toVolume(mount: VolumeMount): PlatformVolume {
   }
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function toSetup(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error(`\`setup\` needs a shell command, such as \`mount -a\`. Got ${JSON.stringify(value)}.`)
+  }
+  return value
+}
+
 const DEFAULT_VCPUS = 4
 const DEFAULT_VOLUME_MB = 4096
 const VOLUME_POLL_MS = 20
@@ -465,6 +477,27 @@ async function runCommand(
   }
 }
 
+async function runSetup(client: MetroClient, sandbox: Sandbox, command: string): Promise<void> {
+  try {
+    const r = await runCommand(sandbox, command)
+    if (r.exitCode !== 0) throw new Error(r.stderr.trim() || `exit code ${r.exitCode}`)
+  } catch (err) {
+    const deleted = await client.instances.delete({ uuid: sandbox.uuid }).then(
+      () => true,
+      () => false,
+    )
+    throw Object.assign(
+      new Error(
+        `The \`setup\` command of sandbox ${sandbox.uuid} failed: ${errorMessage(err).replace(/\.$/, '')}. ` +
+          (deleted
+            ? 'The provider deleted the sandbox.'
+            : 'The provider cannot delete the sandbox. Delete it by its UUID.'),
+      ),
+      { cause: err },
+    )
+  }
+}
+
 const PAUSE_TIMEOUT_S = 60
 const CHECKPOINT_TIMEOUT_S = 60
 
@@ -547,6 +580,7 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
     instances: {
       create: async (config: UnikraftConfig, options?: CreateInstanceOptions) => {
         const client = getClient(config)
+        const setup = toSetup(options?.setup)
         const source = toSource(config, options)
         if ('snapshot' in source) {
           if (options?.volumes?.length) {
@@ -556,15 +590,19 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
             )
           }
           const sandbox = await createFromSnapshot(client, source, options)
-          return { instance: remember(sandbox, config, options ?? {}, true), instanceId: sandbox.uuid }
+          remember(sandbox, config, options ?? {}, true)
+          if (setup) await runSetup(client, sandbox, setup)
+          return { instance: sandbox, instanceId: sandbox.uuid }
         }
         if (source.image.volumes) await waitForFreeVolumes(client, source.image.volumes)
         const sandbox = await client.sandboxes.create(
           source.image,
           options?.signal ? { signal: options.signal } : {},
         )
+        remember(sandbox, config, options ?? {})
+        if (setup) await runSetup(client, sandbox, setup)
         if (source.image.volumes) createdWithVolumes.set(sandbox.uuid, sandbox)
-        return { instance: remember(sandbox, config, options ?? {}), instanceId: sandbox.uuid }
+        return { instance: sandbox, instanceId: sandbox.uuid }
       },
 
       getById: async (config: UnikraftConfig, sandboxId: string) => {

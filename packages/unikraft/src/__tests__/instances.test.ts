@@ -65,6 +65,61 @@ describe('unikraft runCommand', () => {
   })
 })
 
+describe('unikraft setup of a create', () => {
+  it.each([
+    ['an image', { image: 'img' }],
+    ['a snapshot', { snapshotId: 'ck' }],
+  ])('runs before the create of a sandbox from %s returns', async (_, source) => {
+    const sandbox = fakeSandbox()
+    await provider({ sandboxes: { create: async () => sandbox } }).instances.create({
+      ...source,
+      setup: 'mount -a',
+      envs: { STAGE: 'test' },
+    })
+
+    expect(sandbox.exec.mock.calls).toEqual([
+      ['mount -a', expect.objectContaining({ env: expect.objectContaining({ STAGE: 'test' }) })],
+    ])
+  })
+
+  const failed = { uuid: 'cmd', stdout: '', stderr: 'mount: bad option\n', exitcode: 1 }
+  const refused = new UnikraftCloudError('The plugin refused it.', { kind: 'http', status: 500 })
+
+  it.each([
+    ['the command fails', async () => failed, async () => {}, 'mount: bad option. The provider deleted the sandbox.'],
+    [
+      'the request fails',
+      async () => Promise.reject(refused),
+      async () => {},
+      'The plugin refused it. The provider deleted the sandbox.',
+    ],
+    [
+      'the provider cannot delete the sandbox',
+      async () => failed,
+      async () => Promise.reject(refused),
+      'mount: bad option. The provider cannot delete the sandbox. Delete it by its UUID.',
+    ],
+  ])('rejects and deletes the sandbox when %s', async (_, exec, remove, message) => {
+    const deleted = vi.fn(async (_ref: unknown) => remove())
+    const created = provider({
+      sandboxes: { create: async () => fakeSandbox({ exec }) },
+      instances: { delete: deleted },
+    }).instances.create({ setup: 'mount -a' })
+
+    await expect(created).rejects.toThrow(`The \`setup\` command of sandbox sandbox-uuid failed: ${message}`)
+    expect(deleted.mock.calls).toEqual([[{ uuid: 'sandbox-uuid' }]])
+  })
+
+  it('refuses a setup that is not a command, before it creates a sandbox', async () => {
+    const create = vi.fn(async () => fakeSandbox())
+
+    await expect(provider({ sandboxes: { create } }).instances.create({ setup: ['mount'] })).rejects.toThrow(
+      'Got ["mount"].',
+    )
+    expect(create).not.toHaveBeenCalled()
+  })
+})
+
 describe('unikraft timeout of a create', () => {
   afterEach(() => {
     vi.useRealTimers()

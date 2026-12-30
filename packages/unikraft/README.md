@@ -142,6 +142,19 @@ UKC_TOKEN=... UKC_METRO=fra \
 
 Pass `--kind checkpoint` to save a checkpoint instead. The snapshot has no autokill, so delete it when you no longer need it. Then set `UKC_SANDBOX_SNAPSHOT` to the UUID, or pass it as `snapshot` or `snapshotId`.
 
+### Setup command
+
+Pass `setup` to run a shell command in the new sandbox before `create` returns. Use it for a step that needs the running system, such as a mount or a kernel setting:
+
+```typescript
+const sandbox = await sdk.instances.create({
+  image: 'my-org/build:latest',
+  setup: 'mount -t tmpfs -o size=1g,mode=1777 tmpfs /tmp',
+});
+```
+
+The command runs as `root`, with the `envs` of the create call, in each new sandbox, also in a sandbox from a snapshot. If the command does not exit with 0, the provider deletes the sandbox and throws an error that contains the error output of the command.
+
 ### Pause and resume
 
 `sandbox.pause()` suspends a sandbox with its memory and its processes, and `sandbox.resume()` starts it again from that point. A paused sandbox stays until you destroy it or its `timeout` ends.
