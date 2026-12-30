@@ -116,7 +116,18 @@ The provider tries `snapshotId` as an instance template first. If the platform r
 
 A sandbox from a snapshot resumes the memory of a running sandbox, so it does not boot, and its first command runs from memory. This is the fastest way to create a sandbox. The provider does not wait for the sandbox plugin before it returns such a sandbox, because the platform holds the first plugin request until the plugin is ready.
 
-To make a snapshot, run the script in this package once on each metro. It creates a sandbox from an image, runs one command in it, saves the sandbox as an instance template, and prints its UUID:
+`snapshot.create` saves a running sandbox as a checkpoint. The sandbox keeps running, and a sandbox from the snapshot starts with its files, its memory, and its processes:
+
+```typescript
+const snapshot = await sdk.snapshot.create(sandbox.instanceId, { name: 'after-install' });
+const clone = await sdk.instances.create({ snapshotId: snapshot.id });
+
+await sdk.snapshot.delete(snapshot.id);
+```
+
+A snapshot stays until you delete it, also after its sandbox is gone. `snapshot.list()` returns the checkpoints in the metro. `snapshot.list({ instanceId })` returns the checkpoints of one sandbox, as long as that sandbox exists.
+
+To make a snapshot from an image, run the script in this package once on each metro. It creates a sandbox from an image, runs one command in it, saves the sandbox as an instance template, and prints its UUID:
 
 ```bash
 UKC_TOKEN=... UKC_METRO=fra \
@@ -130,6 +141,7 @@ Pass `--kind checkpoint` to save a checkpoint instead. The snapshot has no autok
 
 - Command execution with `cwd`, `env`, `timeout`, and `background`
 - Filesystem access: `readFile`, `writeFile`, and `mkdir` use the file API of the sandbox plugin; `readdir`, `exists`, and `remove` run shell commands
+- Snapshots of a running sandbox through `snapshot.create`, `snapshot.list`, and `snapshot.delete`
 - Instance templates and checkpoints through `snapshotId`, `templateId`, `snapshot`, and `UKC_SANDBOX_SNAPSHOT`
 - `getInstance()` returns the `Sandbox` object of `@unikraft/cloud`, which gives you the full platform API
 

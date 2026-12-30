@@ -82,3 +82,64 @@ describe('unikraft filesystem.writeFile', () => {
     for (const [, part] of calls) expect(Buffer.byteLength(JSON.stringify(part))).toBeLessThan(2 * 1024 * 1024)
   })
 })
+
+describe('unikraft snapshots', () => {
+  const checkpoint = (uuid: string, source: string) => ({
+    uuid,
+    name: `name-${uuid}`,
+    state: 'checkpoint',
+    created_at: '2026-01-01T00:00:00Z',
+    clone_source: { uuid: source },
+  })
+
+  it('makes a checkpoint that stays, and creates from it as a checkpoint', async () => {
+    const createCheckpointInstances = vi.fn(async (_params: unknown) => ({
+      data: { instances: [checkpoint('ck', 'source')] },
+    }))
+    const create = vi.fn(async (_spec: unknown) => fakeSandbox())
+    const compute = provider({
+      sandboxes: { create },
+      api: { platform: { instances: { createCheckpointInstances } } },
+    })
+    const snapshot = await compute.snapshot!.create('source', { name: 'ready' })
+    await compute.instances.create({ snapshotId: snapshot.id })
+
+    expect(createCheckpointInstances.mock.calls[0][0]).toMatchObject({
+      body: [{ from: { uuid: 'source' }, name: 'ready', autokill: { time_ms: 0 } }],
+    })
+    expect(create.mock.calls.map(([spec]) => spec)).toEqual([
+      expect.objectContaining({ checkpoint: { name: 'ck' } }),
+    ])
+  })
+
+  it('names the sandbox and the reason when the platform makes no checkpoint', async () => {
+    const compute = provider({
+      api: {
+        platform: {
+          instances: {
+            createCheckpointInstances: async () => ({
+              data: { instances: [{ status: 'error', message: 'Instance is not running' }] },
+            }),
+          },
+        },
+      },
+    })
+
+    await expect(compute.snapshot!.create('source')).rejects.toThrow(
+      'Cannot create a snapshot of sandbox source: Instance is not running',
+    )
+  })
+
+  it.each([
+    ['every snapshot', undefined, ['a', 'b', 'c']],
+    ['the snapshots of one sandbox', { instanceId: 'source-1' }, ['a', 'c']],
+    ['a limited number of the snapshots of one sandbox', { instanceId: 'source-1', limit: 1 }, ['a']],
+  ])('lists %s', async (_, options, ids) => {
+    const instances = [checkpoint('a', 'source-1'), checkpoint('b', 'source-2'), checkpoint('c', 'source-1')]
+    const compute = provider({
+      api: { platform: { instances: { getCheckpointInstances: async () => ({ data: { instances } }) } } },
+    })
+
+    expect((await compute.snapshot!.list(options)).map((snapshot) => snapshot.id)).toEqual(ids)
+  })
+})

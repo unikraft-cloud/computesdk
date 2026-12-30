@@ -2,8 +2,10 @@ import { defineProvider, escapeShellArg, resolveVolumeRef } from '@computesdk/pr
 import type {
   CommandResult,
   CreateInstanceOptions,
+  CreateSnapshotOptions,
   FileEntry,
   InstanceInfo,
+  ListSnapshotsOptions,
   RunCommandOptions,
   VolumeMount,
 } from '@computesdk/provider'
@@ -392,6 +394,75 @@ async function runCommand(
   }
 }
 
+const CHECKPOINT_TIMEOUT_S = 60
+
+interface UnikraftSnapshot {
+  id: string
+  provider: string
+  createdAt: Date
+  metadata: { name: string }
+}
+
+async function createCheckpoint(
+  config: UnikraftConfig,
+  instanceId: string,
+  options?: CreateSnapshotOptions,
+): Promise<UnikraftSnapshot> {
+  const client = getClient(config)
+  const res = await client.api.platform.instances.createCheckpointInstances({
+    body: [
+      {
+        from: { uuid: instanceId },
+        ...(options?.name ? { name: options.name } : {}),
+        timeout_s: CHECKPOINT_TIMEOUT_S,
+        // The platform deletes a checkpoint that no create uses for its
+        // autokill time, and 0 turns that off.
+        autokill: { time_ms: 0 },
+      },
+    ],
+  })
+  const checkpoint = res.data?.instances?.[0]
+  if (!checkpoint?.uuid || checkpoint.state !== 'checkpoint') {
+    const reason = checkpoint?.message ?? `the state of the checkpoint is "${checkpoint?.state}"`
+    throw new Error(`Cannot create a snapshot of sandbox ${instanceId}: ${reason}`)
+  }
+  kindsOf(client).set(checkpoint.uuid, 'checkpoint')
+  return {
+    id: checkpoint.uuid,
+    provider: 'unikraft',
+    createdAt: new Date(),
+    metadata: { name: checkpoint.name },
+  }
+}
+
+async function listCheckpoints(
+  config: UnikraftConfig,
+  options?: ListSnapshotsOptions,
+): Promise<UnikraftSnapshot[]> {
+  const client = getClient(config)
+  const res = await client.api.platform.instances.getCheckpointInstances({ details: true })
+  const source = options?.instanceId ?? options?.sandboxId
+  return (res.data?.instances ?? [])
+    .filter((checkpoint) => source === undefined || checkpoint.clone_source?.uuid === source)
+    .slice(0, options?.limit)
+    .map((checkpoint) => ({
+      id: checkpoint.uuid,
+      provider: 'unikraft',
+      createdAt: new Date(checkpoint.created_at),
+      metadata: { name: checkpoint.name },
+    }))
+}
+
+async function deleteCheckpoint(config: UnikraftConfig, snapshotId: string): Promise<void> {
+  const client = getClient(config)
+  try {
+    await client.api.platform.instances.deleteCheckpointInstances({ body: [toRef(snapshotId)] })
+  } catch (err) {
+    if (!isNotFound(err)) throw err
+  }
+  kindsOf(client).delete(snapshotId)
+}
+
 type FsRunCommand = (
   sandbox: Sandbox,
   command: string,
@@ -533,6 +604,20 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
           if (r.exitCode !== 0) throw new Error(r.stderr || `Failed to remove: ${path}`)
         },
       },
+    },
+
+    snapshot: {
+      capabilities: {
+        scope: 'rootfs',
+        memory: true,
+        destroysSource: false,
+        source: 'kept',
+        fork: true,
+        readiness: 'immediate',
+      },
+      create: createCheckpoint,
+      list: listCheckpoints,
+      delete: deleteCheckpoint,
     },
   },
 })
