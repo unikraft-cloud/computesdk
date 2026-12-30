@@ -62,6 +62,11 @@ const sandbox = await sdk.instances.create({ image: 'my-org/sandbox-base:latest'
 | `UKC_SANDBOX_ROM` | Sandbox plugin ROM, for example `plugins/sandbox:1.2.0`. The default is `plugins/sandbox:latest`, the default of the Unikraft Cloud SDK. |
 | `UKC_HTTP2_DIRECT` | Send the API requests over one HTTP/2 session to the API host. Off by default; `1` turns it on. A host that answers only HTTP/1.1 gets the requests as before. With `UKC_TOKEN` also in the environment, the provider makes its client, and the client opens the session, when the module loads. |
 | `UKC_HTTP2_WORKER` | Run that HTTP/2 session in a worker thread, so that the main thread only posts each request. Off by default; `1` turns it on, and `UKC_HTTP2_DIRECT` with it. |
+| `UKC_HTTP2_WIRE` | Speak HTTP/2 with the client of the Unikraft Cloud SDK in place of `node:http2`. It uses less CPU time for each request. Off by default; `1` turns it on, and `UKC_HTTP2_DIRECT` with it. |
+| `UKC_HTTP2_SESSIONS` | How many HTTP/2 sessions share the requests. The default is 1. |
+| `UKC_CREATES_PER_MS` | How many creates start in each millisecond over HTTP/2. `0` removes the limit. The default is 4. |
+
+The config options `http2Direct`, `http2Worker`, `http2Wire`, `http2Sessions`, and `createsPerMs` set the same values. An option in the config comes before its environment variable.
 
 ### Configuration options
 

@@ -24,15 +24,32 @@ afterEach(() => {
 
 describe('unikraft client options', () => {
   it.each([
-    ['no HTTP/2 session and no worker by default', {}, {}, { http2Direct: false, http2Worker: false }],
+    [
+      'no HTTP/2 session and the defaults of the SDK by default',
+      {},
+      {},
+      { http2Direct: false, http2Worker: false, http2Wire: false, http2Sessions: undefined, createsPerMs: undefined },
+    ],
     ['the config over the defaults', { http2Direct: true }, {}, { http2Direct: true, http2Worker: false }],
     [
       'the environment over the defaults',
       {},
-      { UKC_HTTP2_DIRECT: '1', UKC_HTTP2_WORKER: '1' },
-      { http2Direct: true, http2Worker: true },
+      {
+        UKC_HTTP2_DIRECT: '1',
+        UKC_HTTP2_WORKER: '1',
+        UKC_HTTP2_WIRE: '1',
+        UKC_HTTP2_SESSIONS: '4',
+        UKC_CREATES_PER_MS: '0',
+      },
+      { http2Direct: true, http2Worker: true, http2Wire: true, http2Sessions: 4, createsPerMs: 0 },
     ],
-    ['the config over the environment', { http2Worker: false }, { UKC_HTTP2_WORKER: '1' }, { http2Worker: false }],
+    [
+      'the config over the environment',
+      { http2Worker: false, createsPerMs: 0 },
+      { UKC_HTTP2_WORKER: '1', UKC_CREATES_PER_MS: '2' },
+      { http2Worker: false, createsPerMs: 0 },
+    ],
+    ['the default for a variable that is not a number', {}, { UKC_CREATES_PER_MS: 'many' }, { createsPerMs: undefined }],
   ])('builds the SDK client with %s', async (_, config, envs, expected) => {
     for (const [name, value] of Object.entries(envs)) vi.stubEnv(name, value)
     await unikraft({ token: `t${++token}`, ...config }).sandbox.destroy('sandbox-uuid')
@@ -52,6 +69,11 @@ describe('unikraft client at import', () => {
       'makes the client, and the first call gets it, with UKC_HTTP2_WORKER and UKC_TOKEN',
       { UKC_HTTP2_WORKER: '1', UKC_TOKEN: 'env-token' },
       { http2Worker: true },
+    ],
+    [
+      'makes the client, and the first call gets it, with UKC_HTTP2_WIRE and UKC_TOKEN',
+      { UKC_HTTP2_WIRE: '1', UKC_TOKEN: 'env-token' },
+      { http2Wire: true },
     ],
     ['makes no client without an HTTP/2 variable', { UKC_TOKEN: 'env-token' }, undefined],
     ['makes no client without UKC_TOKEN', { UKC_HTTP2_DIRECT: '1', UKC_TOKEN: '' }, undefined],

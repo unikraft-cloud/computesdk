@@ -57,6 +57,23 @@ export interface UnikraftConfig {
    * default; `UKC_HTTP2_WORKER=1` turns it on when the config does not set it.
    */
   http2Worker?: boolean
+  /**
+   * Speak HTTP/2 with the client of the SDK in place of `node:http2`. It uses
+   * less CPU time for each request, and it turns `http2Direct` on. Off by
+   * default; `UKC_HTTP2_WIRE=1` turns it on when the config does not set it.
+   */
+  http2Wire?: boolean
+  /**
+   * How many HTTP/2 sessions share the requests. If absent, the provider reads
+   * `UKC_HTTP2_SESSIONS`, then uses the default of `@unikraft/cloud`.
+   */
+  http2Sessions?: number
+  /**
+   * How many creates start in each millisecond over HTTP/2, `0` for no limit.
+   * If absent, the provider reads `UKC_CREATES_PER_MS`, then uses the default
+   * of `@unikraft/cloud`.
+   */
+  createsPerMs?: number
 }
 
 // `timeout(1)` exits with the same code when it stops a command.
@@ -93,15 +110,31 @@ function env(name: string): string | undefined {
   return value === undefined || value === '' ? undefined : value
 }
 
+function count(name: string): number | undefined {
+  const value = Number(env(name) ?? Number.NaN)
+  return Number.isFinite(value) ? value : undefined
+}
+
 function flag(name: string): boolean | undefined {
   const value = env(name)
   if (value === undefined) return undefined
   return !['0', 'false', 'no', 'off'].includes(value.toLowerCase())
 }
+function clientOptions(config: UnikraftConfig) {
+  return {
+    token: config.token ?? env('UKC_TOKEN'),
+    metro: config.metro ?? env('UKC_METRO') ?? DEFAULT_METRO,
+    http2Direct: config.http2Direct ?? flag('UKC_HTTP2_DIRECT') ?? false,
+    http2Worker: config.http2Worker ?? flag('UKC_HTTP2_WORKER') ?? false,
+    http2Wire: config.http2Wire ?? flag('UKC_HTTP2_WIRE') ?? false,
+    http2Sessions: config.http2Sessions ?? count('UKC_HTTP2_SESSIONS'),
+    createsPerMs: config.createsPerMs ?? count('UKC_CREATES_PER_MS'),
+  }
+}
 
 function getClient(config: UnikraftConfig): MetroClient {
-  const token = config.token ?? env('UKC_TOKEN')
-  if (!token) {
+  const options = clientOptions(config)
+  if (!options.token) {
     throw new Error(
       'Missing Unikraft Cloud token.\n\n' +
         'Get one at https://console.unikraft.cloud\n' +
@@ -109,15 +142,12 @@ function getClient(config: UnikraftConfig): MetroClient {
         'Or set UKC_TOKEN in your environment.',
     )
   }
-  const metro = config.metro ?? env('UKC_METRO') ?? DEFAULT_METRO
-  const http2Direct = config.http2Direct ?? flag('UKC_HTTP2_DIRECT') ?? false
-  const http2Worker = config.http2Worker ?? flag('UKC_HTTP2_WORKER') ?? false
-  const key = JSON.stringify([token, metro, http2Direct, http2Worker])
+  const key = JSON.stringify(options)
   let client = clients.get(key)
   if (!client) {
     // If the metro is a URL, the SDK pins the client to that deployment, and
     // `metro()` returns it for any argument.
-    client = new UnikraftCloud({ token, metro, http2Direct, http2Worker }).metro(metro)
+    client = new UnikraftCloud(options).metro(options.metro)
     clients.set(key, client)
   }
   return client
@@ -797,7 +827,8 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
 
 // The SDK opens its HTTP/2 session when the client is made, so a client made at
 // import can have the session open before the first create.
-if ((flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER')) && env('UKC_TOKEN')) {
+const usesHttp2 = flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER') || flag('UKC_HTTP2_WIRE')
+if (usesHttp2 && env('UKC_TOKEN')) {
   try {
     getClient({})
   } catch {
