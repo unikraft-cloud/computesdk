@@ -5,6 +5,7 @@ import { unikraft } from '../index'
 const platform = vi.hoisted(() => ({
   create: undefined as unknown as (spec: Record<string, unknown>, opts: Record<string, unknown>) => Promise<unknown>,
   checkpoints: undefined as unknown as (query: unknown) => Promise<unknown>,
+  existing: undefined as unknown,
 }))
 
 vi.mock('@unikraft/cloud', () => {
@@ -20,7 +21,13 @@ vi.mock('@unikraft/cloud', () => {
   class UnikraftCloud {
     metro() {
       return {
-        sandboxes: { create: (spec: Record<string, unknown>, opts: Record<string, unknown>) => platform.create(spec, opts) },
+        sandboxes: {
+          create: (spec: Record<string, unknown>, opts: Record<string, unknown>) => platform.create(spec, opts),
+          get: async () => platform.existing,
+          list: async function* () {
+            yield platform.existing
+          },
+        },
         api: { platform: { instances: { getCheckpointInstances: (query: unknown) => platform.checkpoints(query) } } },
       }
     }
@@ -125,5 +132,20 @@ describe('unikraft runCommand on a sandbox from a snapshot', () => {
     else await expect(run).rejects.toThrow(UnikraftCloudError)
     expect(exec).toHaveBeenCalledTimes(execs)
     expect(sandbox.ready).toHaveBeenCalledTimes(readies)
+  })
+})
+
+describe('unikraft runCommand on a sandbox that exists already', () => {
+  it.each([
+    ['getById', async (provider: ReturnType<typeof unikraft>) => provider.sandbox.getById('sandbox-uuid')],
+    ['list', async (provider: ReturnType<typeof unikraft>) => (await provider.sandbox.list())[0]],
+  ])('sends the envs of the create to a sandbox from %s', async (_, find) => {
+    const exec = vi.fn(async () => ({ uuid: 'cmd', stdout: '', stderr: '', exitcode: 0 }))
+    platform.existing = { ...fakeSandbox(exec), instance: Promise.resolve({ env: { STAGE: 'production' } }) }
+
+    const sandbox = await find(unikraft(config()))
+    await sandbox?.runCommand('env')
+
+    expect(exec).toHaveBeenCalledWith('env', expect.objectContaining({ env: expect.objectContaining({ STAGE: 'production' }) }))
   })
 })

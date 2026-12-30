@@ -52,7 +52,7 @@ const BASE_ENV: Record<string, string> = { HOME: '/root' }
 
 interface SandboxState {
   config: UnikraftConfig
-  env: Record<string, string>
+  env?: Record<string, string>
   unprobed: boolean
 }
 
@@ -91,8 +91,15 @@ function remember(
   envs?: Record<string, string>,
   unprobed = false,
 ): Sandbox {
-  sandboxState.set(sandbox, { config, env: { ...BASE_ENV, ...envs }, unprobed })
+  sandboxState.set(sandbox, { config, env: envs && { ...BASE_ENV, ...envs }, unprobed })
   return sandbox
+}
+
+async function commandEnv(sandbox: Sandbox): Promise<Record<string, string>> {
+  const state = sandboxState.get(sandbox)
+  if (!state) return BASE_ENV
+  state.env ??= { ...BASE_ENV, ...(await sandbox.instance).env }
+  return state.env
 }
 
 function isNotFound(err: unknown): boolean {
@@ -269,7 +276,7 @@ async function runCommand(
   const state = sandboxState.get(sandbox)
   const commandOptions = {
     ...(options.cwd ? { cwd: options.cwd } : {}),
-    env: { ...(state?.env ?? BASE_ENV), ...options.env },
+    env: { ...(await commandEnv(sandbox)), ...options.env },
   }
 
   if (options.background) {
@@ -323,13 +330,13 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
         const source = toSource(config, options)
         if ('snapshot' in source) {
           const sandbox = await createFromSnapshot(client, source, options)
-          return { instance: remember(sandbox, config, options?.envs, true), instanceId: sandbox.uuid }
+          return { instance: remember(sandbox, config, options?.envs ?? {}, true), instanceId: sandbox.uuid }
         }
         const sandbox = await client.sandboxes.create(
           source.image,
           options?.signal ? { signal: options.signal } : {},
         )
-        return { instance: remember(sandbox, config, options?.envs), instanceId: sandbox.uuid }
+        return { instance: remember(sandbox, config, options?.envs ?? {}), instanceId: sandbox.uuid }
       },
 
       getById: async (config: UnikraftConfig, sandboxId: string) => {
