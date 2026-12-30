@@ -3,10 +3,13 @@ import type {
   CommandResult,
   CreateInstanceOptions,
   CreateSnapshotOptions,
+  CreateVolumeOptions,
   FileEntry,
   InstanceInfo,
   ListSnapshotsOptions,
+  ListVolumesOptions,
   RunCommandOptions,
+  Volume,
   VolumeMount,
 } from '@computesdk/provider'
 import { randomBytes } from 'node:crypto'
@@ -183,6 +186,58 @@ function toVolume(mount: VolumeMount): PlatformVolume {
     at: mount.mountPath,
     ...(mount.readOnly === undefined ? {} : { readonly: mount.readOnly }),
   }
+}
+
+const DEFAULT_VOLUME_MB = 4096
+const VOLUME_POLL_MS = 20
+const VOLUME_FREE_DEADLINE_MS = 5_000
+
+// The delete of a sandbox returns before the platform releases its volumes,
+// and the platform refuses a create that mounts a volume in that window. Only
+// a volume with the access mode `rwo` has one sandbox at a time.
+async function waitForFreeVolumes(
+  client: MetroClient,
+  volumes: Array<{ uuid?: string; name?: string }>,
+): Promise<void> {
+  const deadline = Date.now() + VOLUME_FREE_DEADLINE_MS
+  await Promise.all(
+    volumes.map(async (mount) => {
+      const ref = mount.uuid ? { uuid: mount.uuid } : { name: mount.name as string }
+      for (;;) {
+        const volume = await client.volumes.get(ref)
+        const users = (volume.attached_to?.length ?? 0) + (volume.mounted_by?.length ?? 0)
+        const isShared = (volume.access_mode ?? 'rwo') !== 'rwo'
+        if (volume.state !== 'busy' && (users === 0 || isShared)) return
+        if (Date.now() >= deadline) {
+          // ComputeSDK retries a busy volume unless the error has `volumeHeld`.
+          throw Object.assign(
+            new Error(
+              `Volume ${volume.name} is still attached to a sandbox. Destroy that sandbox, then try again.`,
+            ),
+            { volumeHeld: true },
+          )
+        }
+        await new Promise((resolve) => setTimeout(resolve, VOLUME_POLL_MS))
+      }
+    }),
+  )
+}
+
+const FLUSH_TIMEOUT_S = 30
+
+const createdWithVolumes = new Map<string, Sandbox>()
+
+// The platform stops a sandbox at once when it deletes it. Without `sync`, the
+// writes that are still in the memory of the sandbox do not reach the volumes.
+async function flushVolumes(sandboxId: string): Promise<void> {
+  await createdWithVolumes
+    .get(sandboxId)
+    ?.exec('sync', { env: BASE_ENV, timeoutSeconds: FLUSH_TIMEOUT_S })
+    .catch(() => {})
+}
+
+function fromPlatformVolume(volume: { uuid: string; name: string }): Volume {
+  return { id: volume.uuid, name: volume.name, native: volume }
 }
 
 function toRef(id: string): { uuid: string } | { name: string } {
@@ -477,13 +532,21 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
         const client = getClient(config)
         const source = toSource(config, options)
         if ('snapshot' in source) {
+          if (options?.volumes?.length) {
+            throw new Error(
+              `Cannot mount volumes in a sandbox from the snapshot ${source.snapshot}. ` +
+                'To mount volumes, create the sandbox from an `image`.',
+            )
+          }
           const sandbox = await createFromSnapshot(client, source, options)
           return { instance: remember(sandbox, config, options?.envs ?? {}, true), instanceId: sandbox.uuid }
         }
+        if (source.image.volumes) await waitForFreeVolumes(client, source.image.volumes)
         const sandbox = await client.sandboxes.create(
           source.image,
           options?.signal ? { signal: options.signal } : {},
         )
+        if (source.image.volumes) createdWithVolumes.set(sandbox.uuid, sandbox)
         return { instance: remember(sandbox, config, options?.envs ?? {}), instanceId: sandbox.uuid }
       },
 
@@ -506,6 +569,8 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
       },
 
       destroy: async (config: UnikraftConfig, sandboxId: string) => {
+        await flushVolumes(sandboxId)
+        createdWithVolumes.delete(sandboxId)
         try {
           await getClient(config).instances.delete({ uuid: sandboxId })
         } catch (err) {
@@ -618,6 +683,41 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
       create: createCheckpoint,
       list: listCheckpoints,
       delete: deleteCheckpoint,
+    },
+
+    volume: {
+      create: async (config: UnikraftConfig, options: CreateVolumeOptions) => {
+        const size = options.sizeBytes ? Math.ceil(options.sizeBytes / 1024 ** 2) : DEFAULT_VOLUME_MB
+        return fromPlatformVolume(
+          await getClient(config).volumes.create({ name: options.name, size_mb: size }),
+        )
+      },
+
+      get: async (config: UnikraftConfig, idOrName: string) => {
+        try {
+          return fromPlatformVolume(await getClient(config).volumes.get(toRef(idOrName)))
+        } catch (err) {
+          if (isNotFound(err)) return null
+          throw err
+        }
+      },
+
+      list: async (config: UnikraftConfig, options?: ListVolumesOptions) => {
+        const found: Volume[] = []
+        for await (const volume of getClient(config).volumes.list()) found.push(fromPlatformVolume(volume))
+        return found.slice(0, options?.limit)
+      },
+
+      delete: async (config: UnikraftConfig, idOrName: string) => {
+        const client = getClient(config)
+        const ref = toRef(idOrName)
+        try {
+          await waitForFreeVolumes(client, [ref])
+          await client.volumes.delete(ref)
+        } catch (err) {
+          if (!isNotFound(err)) throw err
+        }
+      },
     },
   },
 })

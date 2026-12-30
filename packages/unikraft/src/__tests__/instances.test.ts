@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { unikraft } from '../index'
 
 const platform = vi.hoisted(() => ({ client: {} as Record<string, unknown> }))
@@ -141,5 +141,88 @@ describe('unikraft snapshots', () => {
     })
 
     expect((await compute.snapshot!.list(options)).map((snapshot) => snapshot.id)).toEqual(ids)
+  })
+})
+
+describe('unikraft volumes', () => {
+  const mounts = { volumes: [{ volume: 'data', mountPath: '/data' }] }
+  const attached = { name: 'data', state: 'mounted', attached_to: [{ uuid: 'other' }] }
+  const free = { name: 'data', state: 'available' }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['after the last sandbox releases the volume', [attached, attached, free]],
+    ['with a volume that several sandboxes can mount', [{ ...attached, access_mode: 'rox' }]],
+  ])('creates a sandbox %s', async (_, states) => {
+    const left = [...states]
+    const get = vi.fn(async () => (left.length > 1 ? left.shift() : left[0]))
+    const create = vi.fn(async (_spec: unknown) => fakeSandbox())
+    const created = provider({ sandboxes: { create }, volumes: { get } }).instances.create(mounts)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await created
+
+    expect(get).toHaveBeenCalledTimes(states.length)
+    expect(create.mock.calls[0][0]).toMatchObject({ volumes: [{ name: 'data', at: '/data' }] })
+  })
+
+  it('stops after a few seconds when another sandbox keeps the volume', async () => {
+    const create = vi.fn(async () => fakeSandbox())
+    const created = provider({ sandboxes: { create }, volumes: { get: async () => attached } }).instances.create(mounts)
+    const refused = expect(created).rejects.toThrow('Volume data is still attached to a sandbox')
+    await vi.advanceTimersByTimeAsync(6_000)
+    await refused
+
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['writes the volumes before it deletes a sandbox', mounts, async () => {}, ['sync', 'delete']],
+    [
+      'deletes a sandbox that cannot write its volumes',
+      mounts,
+      async () => Promise.reject(new Error('No plugin')),
+      ['delete'],
+    ],
+    ['deletes a sandbox without volumes at once', {}, async () => {}, ['delete']],
+  ])('%s', async (_, options, sync, expected) => {
+    const calls: string[] = []
+    const exec = async (command: string) => {
+      await sync()
+      calls.push(command)
+    }
+    const instance = await provider({
+      sandboxes: { create: async () => fakeSandbox({ exec }) },
+      volumes: { get: async () => free },
+      instances: { delete: async () => void calls.push('delete') },
+    }).instances.create(options)
+    await instance.destroy()
+
+    expect(calls).toEqual(expected)
+  })
+
+  it('refuses volumes for a sandbox from a snapshot', async () => {
+    const create = vi.fn(async () => fakeSandbox())
+    const created = provider({ sandboxes: { create } }).instances.create({ ...mounts, snapshotId: 'ck' })
+
+    await expect(created).rejects.toThrow('Cannot mount volumes in a sandbox from the snapshot ck')
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [undefined, 4096],
+    [1024 ** 3 + 1, 1025],
+  ])('makes a volume for a size of %s bytes with %s MiB', async (sizeBytes, size_mb) => {
+    const create = vi.fn(async () => ({ uuid: 'volume-uuid', name: 'data' }))
+    const volume = await provider({ volumes: { create } }).volume!.create({ name: 'data', sizeBytes })
+
+    expect(volume).toMatchObject({ id: 'volume-uuid', name: 'data' })
+    expect(create).toHaveBeenCalledWith({ name: 'data', size_mb })
   })
 })

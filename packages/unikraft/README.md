@@ -137,11 +137,29 @@ UKC_TOKEN=... UKC_METRO=fra \
 
 Pass `--kind checkpoint` to save a checkpoint instead. The snapshot has no autokill, so delete it when you no longer need it. Then set `UKC_SANDBOX_SNAPSHOT` to the UUID, or pass it as `snapshot` or `snapshotId`.
 
+### Volumes
+
+A volume keeps its files after the sandbox is gone. Create it once, then mount it in a sandbox from an image:
+
+```typescript
+const volume = await sdk.volume.create({ name: 'data', sizeBytes: 10 * 1024 ** 3 });
+
+const sandbox = await sdk.instances.create({
+  image: 'my-org/sandbox-base:latest',
+  volumes: [{ volume, mountPath: '/data' }],
+});
+```
+
+Without `sizeBytes`, a volume has 4 GiB. A volume can be in one sandbox at a time, unless it has an access mode that lets several sandboxes mount it. After you destroy a sandbox, the platform needs a moment to release its volumes, so `instances.create` and `volume.delete` wait up to 5 seconds for that. A sandbox from a snapshot cannot mount volumes.
+
+The platform stops a sandbox at once when it deletes it. So `sandbox.destroy()` runs `sync` first, which writes all changes to the volumes. The provider does this only in the process that created the sandbox. Before another process destroys the sandbox, or before its `timeout` ends, run `sync` in it yourself.
+
 ## Features
 
 - Command execution with `cwd`, `env`, `timeout`, and `background`
 - Filesystem access: `readFile`, `writeFile`, and `mkdir` use the file API of the sandbox plugin; `readdir`, `exists`, and `remove` run shell commands
 - Snapshots of a running sandbox through `snapshot.create`, `snapshot.list`, and `snapshot.delete`
+- Volumes through `volume.create`, `volume.get`, `volume.list`, `volume.delete`, and the `volumes` option of `instances.create`
 - Instance templates and checkpoints through `snapshotId`, `templateId`, `snapshot`, and `UKC_SANDBOX_SNAPSHOT`
 - `getInstance()` returns the `Sandbox` object of `@unikraft/cloud`, which gives you the full platform API
 
@@ -152,7 +170,7 @@ Pass `--kind checkpoint` to save a checkpoint instead. The snapshot has no autok
 - A command that runs past its `timeout` returns exit code 124. The provider then stops it with `SIGKILL`.
 - `getUrl` needs a sandbox that was created with a `service_group` that publishes the port. Without one, it throws.
 - Live output callbacks (`onStdout`, `onStderr`) are not supported.
-- The writable layer of a sandbox is memory. Files that a command writes count against `memoryMb`.
+- The writable layer of a sandbox is memory. Files that a command writes count against `memoryMb`, except files on a volume.
 
 ## Links
 
