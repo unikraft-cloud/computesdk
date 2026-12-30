@@ -109,17 +109,19 @@ describe('unikraft sandbox.create source', () => {
 
 describe('unikraft runCommand on a sandbox from a snapshot', () => {
   it.each([
-    ['waits for the plugin and runs again after a 502', 502, 2, 1],
-    ['does not run again after a 500', 500, 1, 0],
-  ])('%s', async (_, status, execs, readies) => {
+    ['waits for the plugin and runs again after a 502', { kind: 'http', status: 502 }, 2, 1],
+    ['does not run again after a 500', { kind: 'http', status: 500 }, 1, 0],
+    ['does not run again after a 504', { kind: 'http', status: 504 }, 1, 0],
+    ['does not run again after the connection drops', { kind: 'network' }, 1, 0],
+  ] as const)('%s', async (_, failure, execs, readies) => {
     const exec = vi.fn(async () => ({ uuid: 'cmd', stdout: 'v24\n', stderr: '', exitcode: 0 }))
-    exec.mockRejectedValueOnce(new UnikraftCloudError(`plugin ${status}`, { kind: 'http', status }))
+    exec.mockRejectedValueOnce(new UnikraftCloudError('The request failed', failure))
     const sandbox = fakeSandbox(exec)
     platform.create = async () => sandbox
     const instance = await unikraft(config({ snapshot: 'tpl' })).sandbox.create()
 
     const run = instance.runCommand('node -v')
-    if (status === 502) await expect(run).resolves.toMatchObject({ exitCode: 0, stdout: 'v24\n' })
+    if (execs === 2) await expect(run).resolves.toMatchObject({ exitCode: 0, stdout: 'v24\n' })
     else await expect(run).rejects.toThrow(UnikraftCloudError)
     expect(exec).toHaveBeenCalledTimes(execs)
     expect(sandbox.ready).toHaveBeenCalledTimes(readies)

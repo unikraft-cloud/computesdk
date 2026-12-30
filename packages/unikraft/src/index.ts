@@ -99,12 +99,13 @@ function isNotFound(err: unknown): boolean {
   return err instanceof UnikraftCloudError && err.status === 404
 }
 
-// The statuses that `sandbox.ready()` probes again for.
-const NOT_READY_STATUSES = new Set([404, 502, 503, 504])
+// The gateway sends these when it has no plugin to forward a request to. A 504
+// or a dropped connection can come after the plugin got the request, so a second
+// request can run a command two times.
+const NOT_READY_STATUSES = new Set([404, 502, 503])
 
 function isNotReady(err: unknown): boolean {
-  if (!(err instanceof UnikraftCloudError)) return false
-  return err.kind === 'network' || (err.status !== undefined && NOT_READY_STATUSES.has(err.status))
+  return err instanceof UnikraftCloudError && err.status !== undefined && NOT_READY_STATUSES.has(err.status)
 }
 
 // A sandbox from a snapshot skips the readiness probe, because the platform
