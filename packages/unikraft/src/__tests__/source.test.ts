@@ -135,17 +135,29 @@ describe('unikraft runCommand on a sandbox from a snapshot', () => {
   })
 })
 
-describe('unikraft runCommand on a sandbox that exists already', () => {
+describe('unikraft envs of a create', () => {
+  type Provider = ReturnType<typeof unikraft>
+
   it.each([
-    ['getById', async (provider: ReturnType<typeof unikraft>) => provider.sandbox.getById('sandbox-uuid')],
-    ['list', async (provider: ReturnType<typeof unikraft>) => (await provider.sandbox.list())[0]],
-  ])('sends the envs of the create to a sandbox from %s', async (_, find) => {
+    [
+      'a snapshot',
+      'clone',
+      (provider: Provider) => provider.sandbox.create({ snapshotId: 'tpl', envs: { STAGE: 'clone' } }),
+    ],
+    ['getById', 'stored', (provider: Provider) => provider.sandbox.getById('sandbox-uuid')],
+    ['list', 'stored', async (provider: Provider) => (await provider.sandbox.list())[0]],
+  ])('go with each command of a sandbox from %s', async (_, stage, find) => {
     const exec = vi.fn(async () => ({ uuid: 'cmd', stdout: '', stderr: '', exitcode: 0 }))
-    platform.existing = { ...fakeSandbox(exec), instance: Promise.resolve({ env: { STAGE: 'production' } }) }
+    platform.existing = { ...fakeSandbox(exec), instance: Promise.resolve({ env: { STAGE: 'stored' } }) }
+    platform.create = async (spec) => {
+      if (spec.env) throw new UnikraftCloudError("Cannot specify 'env'", { kind: 'http', status: 400 })
+      return platform.existing
+    }
+    platform.checkpoints = async () => ({ data: { instances: [{ status: 'error' }] } })
 
     const sandbox = await find(unikraft(config()))
     await sandbox?.runCommand('env')
 
-    expect(exec).toHaveBeenCalledWith('env', expect.objectContaining({ env: expect.objectContaining({ STAGE: 'production' }) }))
+    expect(exec).toHaveBeenCalledWith('env', expect.objectContaining({ env: expect.objectContaining({ STAGE: stage }) }))
   })
 })

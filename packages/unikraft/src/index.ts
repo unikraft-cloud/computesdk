@@ -184,11 +184,10 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
   return { image: toSpec(config, options) }
 }
 
-// The platform refuses a create from a snapshot that names the image, the size,
-// or the plugin again.
+// The platform refuses `image`, `memory_mb`, `vcpus`, and `env` in a create from
+// a snapshot.
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
-    ...(options.envs ? { env: options.envs } : {}),
     ...(options.name ? { name: options.name } : {}),
   }
 }
@@ -243,6 +242,7 @@ function toSpec(config: UnikraftConfig, options: CreateInstanceOptions = {}): Sa
   const vcpus = options.vcpus ?? config.vcpus
   return {
     ...commonSpec(options),
+    ...(options.envs ? { env: options.envs } : {}),
     ...(image ? { image } : {}),
     ...(rom ? { rom } : {}),
     ...(typeof memory === 'number' ? { memory_mb: memory } : {}),
