@@ -101,7 +101,7 @@ The SDK has 93 direct sandbox adapter declarations and 1 hosted router declarati
 | [tangle](../../packages/tangle/src/metadata.ts#L44) | Unknown | — | — | Yes | Excluded | 1 h (untimed 10 min) |
 | [tensorlake](../../packages/tensorlake/src/metadata.ts#L71) | 2 h | — | — | Yes | Excluded | Unknown |
 | [tuist](../../packages/tuist/src/metadata.ts#L107) | 1 d | 2 h | Yes | Yes | Excluded | 6 h (untimed 10 min) |
-| [unikraft](../../packages/unikraft/src/index.ts#L403) | No cap | — | — | — | Eligible | No cap |
+| [unikraft](../../packages/unikraft/src/index.ts#L450) | No cap | — | — | — | Eligible | No cap |
 | [uno](../../packages/uno/src/metadata.ts#L116) | No cap | — | — | Yes | Eligible | 1 h (untimed 5 min) |
 | [upstash](../../packages/upstash/src/metadata.ts#L68) | No cap | — | — | Yes | Eligible | 5 min |
 | [vercel](../../packages/vercel/src/metadata.ts#L94) | 45 min | 5 min | Yes | Yes | Excluded | Unknown |

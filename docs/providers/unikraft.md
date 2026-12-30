@@ -110,7 +110,8 @@ interface UnikraftConfig {
 
 ### Limitations
 
-- The sandbox plugin runs each command as `root` with an empty environment. The provider adds `HOME=/root` and the `envs` of the create call to every command.
+- The sandbox plugin runs each command as `root` with an empty environment. The provider adds `HOME=/root`, a default `PATH`, and the `envs` of the create call to every command.
+- A background job that a command starts with `&` keeps running after the command ends only if the image has the `setsid` of util-linux. BusyBox images do not have it.
 - A command that runs past its `timeout` returns exit code 124. The provider then stops it with `SIGKILL`.
 - `getUrl` needs a sandbox that was created with a `service_group` that publishes the port. Without one, it throws.
 - Live output callbacks (`onStdout`, `onStderr`) are not supported.

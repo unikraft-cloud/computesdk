@@ -57,11 +57,22 @@ export interface UnikraftConfig {
 // `timeout(1)` exits with the same code when it stops a command.
 const TIMEOUT_EXIT_CODE = 124
 
+// The plugin must report the timeout of a command before `timeout(1)` stops the
+// command, because only the plugin says that the time was up.
+const TIMEOUT_GRACE_S = 1
+
+const CLEANUP_TIMEOUT_MS = 2_000
+
 const clients = new Map<string, MetroClient>()
 
 // The sandbox plugin runs each command as root with an empty environment. The
-// variables of the image and of the instance do not reach the command.
-const BASE_ENV: Record<string, string> = { HOME: '/root' }
+// variables of the image and of the instance do not reach the command. Without
+// `PATH`, a shell uses a default path, but it does not export that path to the
+// programs that it starts.
+const BASE_ENV: Record<string, string> = {
+  HOME: '/root',
+  PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+}
 
 interface SandboxState {
   config: UnikraftConfig
@@ -297,6 +308,41 @@ function mapStatus(state: string): InstanceInfo['status'] {
   }
 }
 
+// The sandbox plugin refuses a JSON body of more than 2 MiB.
+const MAX_BODY_BYTES = 2 * 1024 * 1024 - 64 * 1024
+
+function* requestParts(content: string): Generator<string> {
+  let start = 0
+  do {
+    let end = Math.min(content.length, start + MAX_BODY_BYTES)
+    while (Buffer.byteLength(JSON.stringify(content.slice(start, end))) > MAX_BODY_BYTES) {
+      end = start + Math.floor((end - start) / 2)
+    }
+    const splitsSurrogatePair = end < content.length && /[\uD800-\uDBFF]/.test(content[end - 1])
+    if (splitsSurrogatePair) end--
+    yield content.slice(start, end)
+    start = end
+  } while (start < content.length)
+}
+
+const BACKGROUND_JOB = /(^|[^&<>])&(?![&>])/
+
+// The sandbox plugin kills the process group of a command when the command
+// ends, and that includes the background jobs, so a command that starts one
+// gets its own session. BusyBox has no `setsid -w`.
+function keepBackgroundJobs(command: string, timeoutMs?: number): string {
+  if (!BACKGROUND_JOB.test(command)) return command
+  const quoted = `'${command.replace(/'/g, `'\\''`)}'`
+  // The kill of the plugin does not reach the new session, so `timeout` stops
+  // the command there.
+  const limit = timeoutMs === undefined ? '' : `timeout -s KILL ${timeoutMs / 1000 + TIMEOUT_GRACE_S} `
+  return `if setsid -w true 2>/dev/null; then exec setsid -w ${limit}sh -c ${quoted}; fi\n${command}`
+}
+
+// The gateway can leave a request open after the delete of its sandbox, and an
+// open socket keeps the Node process alive.
+const cleanupOptions = () => ({ signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS) })
+
 async function runCommand(
   sandbox: Sandbox,
   command: string,
@@ -316,7 +362,7 @@ async function runCommand(
 
   const timeout = options.timeout ?? state?.config.timeout
   const result = await whenReady(sandbox, () =>
-    sandbox.exec(command, {
+    sandbox.exec(keepBackgroundJobs(command, timeout), {
       ...commandOptions,
       ...(timeout === undefined ? {} : { timeoutSeconds: timeout / 1000 }),
       keep: true,
@@ -326,17 +372,18 @@ async function runCommand(
   if (result.exitcode === null) {
     // The plugin keeps a command running after a wait times out, so stop it.
     void handle
-      .signal('KILL')
-      .then(() => handle.delete())
+      .signal('KILL', cleanupOptions())
+      .then(() => handle.delete(cleanupOptions()))
       .catch(() => {})
     return {
       stdout: result.stdout,
       stderr: result.stderr || `Command timed out after ${timeout} ms`,
       exitCode: TIMEOUT_EXIT_CODE,
+      timedOut: true,
       durationMs: Date.now() - startTime,
     }
   }
-  void handle.delete().catch(() => {})
+  void handle.delete(cleanupOptions()).catch(() => {})
   return {
     stdout: result.stdout,
     stderr: result.stderr,
@@ -445,7 +492,11 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
         },
 
         writeFile: async (sandbox: Sandbox, path: string, content: string): Promise<void> => {
-          await whenReady(sandbox, () => sandbox.writeFile(path, content))
+          let append = false
+          for (const part of requestParts(content)) {
+            await whenReady(sandbox, () => sandbox.writeFile(path, part, { append }))
+            append = true
+          }
         },
 
         mkdir: async (sandbox: Sandbox, path: string): Promise<void> => {
