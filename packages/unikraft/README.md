@@ -82,7 +82,7 @@ interface UnikraftConfig {
   rom?: string;
   /** Memory for each sandbox, in MiB, if the create call names none. */
   memoryMb?: number;
-  /** vCPUs for each sandbox, if the create call names none. */
+  /** vCPUs for each sandbox from an image, if the create call names none. The default is 4. */
   vcpus?: number;
   /** Default `runCommand` timeout, in milliseconds. Without it, a command runs until it exits. */
   timeout?: number;
@@ -95,7 +95,7 @@ interface UnikraftConfig {
 const sandbox = await sdk.instances.create({
   image: 'my-org/sandbox-base:latest', // The default is `debian-slim:latest`.
   memoryMb: 1024,
-  vcpus: 2,
+  vcpus: 2, // The default is 4.
   envs: { NODE_ENV: 'production' },
   name: 'build-42',
   timeout: 30 * 60_000, // The platform deletes the sandbox after 30 minutes.
@@ -104,6 +104,8 @@ const sandbox = await sdk.instances.create({
 // Resume a snapshot instead of booting an image.
 const clone = await sdk.instances.create({ snapshotId: 'my-template' });
 ```
+
+Without `memoryMb`, a sandbox from an image has 2048 MiB of memory. Without `vcpus`, it has 4 vCPUs.
 
 Without a `timeout`, a sandbox runs until you destroy it.
 

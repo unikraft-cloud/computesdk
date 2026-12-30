@@ -95,7 +95,7 @@ interface UnikraftConfig {
   rom?: string;
   /** Memory for each sandbox, in MiB, if the create call names none. */
   memoryMb?: number;
-  /** vCPUs for each sandbox, if the create call names none. */
+  /** vCPUs for each sandbox from an image, if the create call names none. The default is 4. */
   vcpus?: number;
   /** Default `runCommand` timeout, in milliseconds. Without it, a command runs until it exits. */
   timeout?: number;

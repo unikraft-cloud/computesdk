@@ -41,7 +41,7 @@ export interface UnikraftConfig {
   rom?: string
   /** Memory for each sandbox, in MiB, if the create call names none. */
   memoryMb?: number
-  /** vCPUs for each sandbox, if the create call names none. */
+  /** vCPUs for each sandbox from an image, if the create call names none. The default is 4. */
   vcpus?: number
   /** Default `runCommand` timeout, in milliseconds. Without it a command runs until it exits. */
   timeout?: number
@@ -194,6 +194,7 @@ function toVolume(mount: VolumeMount): PlatformVolume {
   }
 }
 
+const DEFAULT_VCPUS = 4
 const DEFAULT_VOLUME_MB = 4096
 const VOLUME_POLL_MS = 20
 const VOLUME_FREE_DEADLINE_MS = 5_000
@@ -354,14 +355,13 @@ function toSpec(config: UnikraftConfig, options: CreateInstanceOptions = {}): Sa
   const image = options.image ?? config.image
   const rom = config.rom ?? env('UKC_SANDBOX_ROM')
   const memory = options.memory_mb ?? options.memoryMb ?? config.memoryMb
-  const vcpus = options.vcpus ?? config.vcpus
   return {
     ...commonSpec(options),
     ...(options.envs ? { env: options.envs } : {}),
     ...(image ? { image } : {}),
     ...(rom ? { rom } : {}),
     ...(typeof memory === 'number' ? { memory_mb: memory } : {}),
-    ...(typeof vcpus === 'number' ? { vcpus } : {}),
+    vcpus: options.vcpus ?? config.vcpus ?? DEFAULT_VCPUS,
     ...(options.volumes ? { volumes: options.volumes.map(toVolume) } : {}),
   }
 }
