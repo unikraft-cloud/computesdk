@@ -398,6 +398,14 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
 
       runCommand,
 
+      // A running instance has no time limit. The autokill timer starts only
+      // when the instance stops: https://unikraft.com/docs/features/autokill
+      lifetime: { unbounded: true },
+
+      // The SDK repeats short wait requests until the command exits:
+      // https://unikraft.com/docs/sdks/js/sandboxes/commands
+      commandLimit: { unbounded: true },
+
       getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {
         const instance = await sandbox.instance
         return {
