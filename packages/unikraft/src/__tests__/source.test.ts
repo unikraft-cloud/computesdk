@@ -61,6 +61,13 @@ describe('unikraft sandbox.create source', () => {
     ['a snapshotId as a template', {}, {}, { snapshotId: 'tpl' }, { template: { name: 'tpl' } }],
     ['a templateId as a template', {}, {}, { templateId: 'tpl' }, { template: { name: 'tpl' } }],
     [
+      'a snapshot, with the service group of the call',
+      {},
+      {},
+      { snapshotId: 'tpl', service_group: { name: 'web' } },
+      { template: { name: 'tpl' }, service_group: { name: 'web' } },
+    ],
+    [
       'a snapshot UUID by UUID',
       {},
       {},

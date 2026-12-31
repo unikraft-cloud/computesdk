@@ -189,6 +189,7 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
     ...(options.name ? { name: options.name } : {}),
+    ...(options.service_group ? { service_group: options.service_group } : {}),
   }
 }
 
@@ -248,7 +249,6 @@ function toSpec(config: UnikraftConfig, options: CreateInstanceOptions = {}): Sa
     ...(typeof memory === 'number' ? { memory_mb: memory } : {}),
     ...(typeof vcpus === 'number' ? { vcpus } : {}),
     ...(options.volumes ? { volumes: options.volumes.map(toVolume) } : {}),
-    ...(options.service_group ? { service_group: options.service_group } : {}),
   }
 }
 
