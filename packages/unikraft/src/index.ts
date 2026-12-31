@@ -7,6 +7,7 @@ import type {
   RunCommandOptions,
   VolumeMount,
 } from '@computesdk/provider'
+import { randomBytes } from 'node:crypto'
 import { DEFAULT_BOOT_TIMEOUT_S, DEFAULT_METRO, UnikraftCloud, UnikraftCloudError } from '@unikraft/cloud'
 import type { MetroClient, Sandbox, SandboxSpec } from '@unikraft/cloud'
 
@@ -39,6 +40,18 @@ export interface UnikraftConfig {
   vcpus?: number
   /** Default `runCommand` timeout, in milliseconds. Without it a command runs until it exits. */
   timeout?: number
+  /**
+   * Send the API requests over one HTTP/2 session of the SDK to the API host.
+   * Off by default; `UKC_HTTP2_DIRECT=1` turns it on when the config does not
+   * set it. A host that answers only HTTP/1.1 gets the requests as before.
+   */
+  http2Direct?: boolean
+  /**
+   * Run that HTTP/2 session in a worker thread of the SDK, so that the main
+   * thread only posts each request. It turns `http2Direct` on. Off by
+   * default; `UKC_HTTP2_WORKER=1` turns it on when the config does not set it.
+   */
+  http2Worker?: boolean
 }
 
 // `timeout(1)` exits with the same code when it stops a command.
@@ -63,6 +76,12 @@ function env(name: string): string | undefined {
   return value === undefined || value === '' ? undefined : value
 }
 
+function flag(name: string): boolean | undefined {
+  const value = env(name)
+  if (value === undefined) return undefined
+  return !['0', 'false', 'no', 'off'].includes(value.toLowerCase())
+}
+
 function getClient(config: UnikraftConfig): MetroClient {
   const token = config.token ?? env('UKC_TOKEN')
   if (!token) {
@@ -74,12 +93,14 @@ function getClient(config: UnikraftConfig): MetroClient {
     )
   }
   const metro = config.metro ?? env('UKC_METRO') ?? DEFAULT_METRO
-  const key = JSON.stringify([token, metro])
+  const http2Direct = config.http2Direct ?? flag('UKC_HTTP2_DIRECT') ?? false
+  const http2Worker = config.http2Worker ?? flag('UKC_HTTP2_WORKER') ?? false
+  const key = JSON.stringify([token, metro, http2Direct, http2Worker])
   let client = clients.get(key)
   if (!client) {
     // If the metro is a URL, the SDK pins the client to that deployment, and
     // `metro()` returns it for any argument.
-    client = new UnikraftCloud({ token, metro }).metro(metro)
+    client = new UnikraftCloud({ token, metro, http2Direct, http2Worker }).metro(metro)
     clients.set(key, client)
   }
   return client
@@ -188,9 +209,18 @@ function toSource(config: UnikraftConfig, options: CreateInstanceOptions = {}): 
 // a snapshot.
 function commonSpec(options: CreateInstanceOptions = {}): SandboxSpec {
   return {
-    ...(options.name ? { name: options.name } : {}),
+    name: options.name || uniqueName(),
     ...(options.service_group ? { service_group: options.service_group } : {}),
   }
+}
+
+// The platform adds a random suffix to the name of an instance that the create
+// does not name. Creates that arrive at the same time can get the same suffix,
+// and then all but one fail with "An instance with the name ... already exists".
+const namePrefix = `sandbox-${randomBytes(4).toString('hex')}-`
+let nameCount = 0
+function uniqueName(): string {
+  return namePrefix + (nameCount++).toString(36)
 }
 
 async function createFromSnapshot(
@@ -368,6 +398,14 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
 
       runCommand,
 
+      // A running instance has no time limit. The autokill timer starts only
+      // when the instance stops: https://unikraft.com/docs/features/autokill
+      lifetime: { unbounded: true },
+
+      // The SDK repeats short wait requests until the command exits:
+      // https://unikraft.com/docs/sdks/js/sandboxes/commands
+      commandLimit: { unbounded: true },
+
       getInfo: async (sandbox: Sandbox): Promise<InstanceInfo> => {
         const instance = await sandbox.instance
         return {
@@ -447,5 +485,15 @@ export const unikraft = defineProvider<Sandbox, UnikraftConfig>({
     },
   },
 })
+
+// The SDK opens its HTTP/2 session when the client is made, so a client made at
+// import can have the session open before the first create.
+if ((flag('UKC_HTTP2_DIRECT') || flag('UKC_HTTP2_WORKER')) && env('UKC_TOKEN')) {
+  try {
+    getClient({})
+  } catch {
+    // The first create makes the client again and throws the error.
+  }
+}
 
 export default unikraft
