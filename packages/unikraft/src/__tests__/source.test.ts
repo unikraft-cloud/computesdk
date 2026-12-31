@@ -76,8 +76,21 @@ describe('unikraft sandbox.create source', () => {
     ],
     ['the config snapshot when the call names none', { snapshot: 'cfg' }, {}, {}, { template: { name: 'cfg' } }],
     ['UKC_SANDBOX_SNAPSHOT when the call names none', {}, { UKC_SANDBOX_SNAPSHOT: 'envsnap' }, {}, { template: { name: 'envsnap' } }],
-    ['an image of the call over the default snapshot', { snapshot: 'cfg' }, {}, { image: 'img' }, { image: 'img' }],
-    ['the config image over UKC_SANDBOX_SNAPSHOT', { image: 'img' }, { UKC_SANDBOX_SNAPSHOT: 'envsnap' }, {}, { image: 'img' }],
+    [
+      'an image of the call over the default snapshot, with 4 vCPUs',
+      { snapshot: 'cfg' },
+      {},
+      { image: 'img' },
+      { image: 'img', vcpus: 4 },
+    ],
+    [
+      'the config image over UKC_SANDBOX_SNAPSHOT, with the vCPUs of the config',
+      { image: 'img', vcpus: 2 },
+      { UKC_SANDBOX_SNAPSHOT: 'envsnap' },
+      {},
+      { image: 'img', vcpus: 2 },
+    ],
+    ['an image with the vCPUs of the call', { vcpus: 2 }, {}, { image: 'img', vcpus: 1 }, { image: 'img', vcpus: 1 }],
   ])('creates from %s', async (_, extra, envs, options, expected) => {
     for (const [name, value] of Object.entries(envs)) vi.stubEnv(name, value)
     const create = vi.fn(async () => fakeSandbox())
@@ -89,6 +102,7 @@ describe('unikraft sandbox.create source', () => {
     expect(spec).toMatchObject(expected)
     const fromSnapshot = !('image' in expected)
     expect(spec).not.toHaveProperty(fromSnapshot ? 'image' : 'template')
+    expect('vcpus' in spec).toBe(!fromSnapshot)
     expect(opts.ready).toBe(fromSnapshot ? false : undefined)
   })
 

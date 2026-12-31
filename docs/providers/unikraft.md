@@ -95,7 +95,7 @@ interface UnikraftConfig {
   rom?: string;
   /** Memory for each sandbox, in MiB, if the create call names none. */
   memoryMb?: number;
-  /** vCPUs for each sandbox, if the create call names none. */
+  /** vCPUs for each sandbox from an image, if the create call names none. The default is 4. */
   vcpus?: number;
   /** Default `runCommand` timeout, in milliseconds. Without it, a command runs until it exits. */
   timeout?: number;
@@ -106,12 +106,15 @@ interface UnikraftConfig {
 
 - **Metro.** A metro is one Unikraft Cloud data center, for example `fra` or `was`. A sandbox lives in one metro, and its ID resolves in no other.
 - **Image.** A sandbox boots from a container image. The default is `debian-slim:latest`. Push your own image to the Unikraft Cloud registry and name it as `my-org/name:tag`.
-- **Snapshot.** An instance template or a checkpoint is a saved running sandbox. A sandbox from a snapshot resumes its memory, so it does not boot, and it is the fastest way to create a sandbox. `snapshotId` names a template or a checkpoint by UUID or by name, and `templateId` names a template. Without either, the provider uses `snapshot` from the config or `UKC_SANDBOX_SNAPSHOT`. The sandbox takes the image, the size, and the plugin of the snapshot, so do not pass `image`, `memoryMb`, or `vcpus` with it. The provider sends the `envs` of the create call with each command. The script `scripts/make-snapshot.mts` in the package makes a snapshot and prints its UUID.
+- **Snapshot.** An instance template or a checkpoint is a saved running sandbox. A sandbox from a snapshot resumes its memory, so it does not boot, and it is the fastest way to create a sandbox. `snapshotId` names a template or a checkpoint by UUID or by name, and `templateId` names a template. Without either, the provider uses `snapshot` from the config or `UKC_SANDBOX_SNAPSHOT`. The sandbox takes the image, the size, and the plugin of the snapshot, so do not pass `image`, `memoryMb`, or `vcpus` with it. The provider sends the `envs` of the create call with each command. `compute.snapshot.create(sandbox.instanceId)` saves a running sandbox as a checkpoint, and the sandbox keeps running. The script `scripts/make-snapshot.mts` in the package makes a snapshot from an image and prints its UUID.
+- **Volume.** A volume keeps its files after the sandbox is gone. `compute.volume.create({ name, sizeBytes })` makes one, and `volumes: [{ volume, mountPath }]` in the create call mounts it. A sandbox from a snapshot cannot mount volumes.
+- **Setup command.** `setup` in the create options is a shell command that runs in the new sandbox before `create` returns, for example a mount. If it fails, the provider deletes the sandbox and throws.
 
 ### Limitations
 
-- The sandbox plugin runs each command as `root` with an empty environment. The provider adds `HOME=/root` and the `envs` of the create call to every command.
+- The sandbox plugin runs each command as `root` with an empty environment. The provider adds `HOME=/root`, a default `PATH`, and the `envs` of the create call to every command.
+- A background job that a command starts with `&` keeps running after the command ends only if the image has the `setsid` of util-linux. BusyBox images do not have it.
 - A command that runs past its `timeout` returns exit code 124. The provider then stops it with `SIGKILL`.
 - `getUrl` needs a sandbox that was created with a `service_group` that publishes the port. Without one, it throws.
 - Live output callbacks (`onStdout`, `onStderr`) are not supported.
-- The writable layer of a sandbox is memory. Files that a command writes count against `memoryMb`.
+- The writable layer of a sandbox is memory. Files that a command writes count against `memoryMb`, except files on a volume.
