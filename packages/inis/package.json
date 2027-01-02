@@ -50,7 +50,7 @@
   },
   "dependencies": {
     "@computesdk/provider": "workspace:*",
-    "@inis-run/sdk": "^0.8.1",
+    "@inis-run/sdk": "^0.9.0",
     "computesdk": "workspace:*",
     "ws": "^8.23.4"
   },
